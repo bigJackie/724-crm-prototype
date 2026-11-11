@@ -1,0 +1,461 @@
+/* 四张报表（方案 §6）。
+ *
+ * ★ 口径未定是这批报表最大的风险（Q1/Q2）。所以：
+ *   · 「有效商机」这类判定全部收口到 isValidOpportunity()，业务改口径只改这一个函数
+ *   · 每个返回值都带 caliberNote，写明分子分母与待定项，页面直接展示
+ *   · 比率统一 0–100 百分数；漏斗额外给 0–1 的 rate，两套都给，杜绝页面自己乘 100
+ *
+ * 统计时间：一律按「获取时间 acquisition_time」（方案 §6 报表一口径），
+ * 只有「新增线索」按录入时间 createTime —— 这两个数字不相等是刻意的。
+ */
+import {
+  LEAD_STATUS,
+  STATUS_MAP,
+  SOURCE_L1,
+  SOURCE_L2,
+  INDUSTRY,
+  CLOSE_REASON,
+  OPP_STAGE,
+  labelOf,
+  statusGroup,
+} from './constants.js'
+import { pick, paginate, operatorNow } from './engine.js'
+import { leads, followLogs, statusLogs, opportunities, activities } from './data.js'
+/* 报表标签统一走字典（dicts 优先、constants 兜底），见下方 labelPriority 注释 */
+import { dictOf, opportunityInScope } from './api.js'
+
+/* ============================================================
+ * 来源渠道标签的取值优先级 —— 改报表 label 前先看这里，别再只改一处
+ *
+ *   1. dicts 里同 dict_value 的 dict_label（设置页可改，业务自己维护的名字）
+ *   2. 取不到就回退 constants 的 s.label：
+ *      dicts 里没有该类行 / 该 value 被删 / 该行 status=0 停用（停用只影响可选性，
+ *      不能让历史线索在报表里变成空标签）
+ *
+ * ★ 遍历的数据源仍然是 constants 的 value 列表，不改成 dicts：
+ *   报表口径不随字典增删而漂移（新增一项不会凭空多一行 0），字典只决定「这项叫什么」。
+ *   v2 已经踩过一次：constants 改了名、dicts 种子行没改，下拉显示旧名、报表显示新名。
+ */
+const sourceLabelMap = (type) => {
+  const m = {}
+  dictOf(type).forEach((d) => {
+    m[String(d.dict_value)] = d.dict_label
+  })
+  return m
+}
+const labelByDict = (map, item) => map[String(item.value)] || item.label
+
+const alive = () => leads.filter((l) => !l.deleted)
+
+/** 报表统一筛选：时间、来源、活动、行业、区域、责任人、客户类型（需求 5.8） */
+const inRange = (l, q) => {
+  const s = pick(q, 'startDate', 'time_start')
+  const e = pick(q, 'endDate', 'time_end')
+  const t = String(l.acquisition_time || '')
+  if (s && t < String(s)) return false
+  if (e && t > String(e) + ' 23:59:59') return false
+
+  const src = pick(q, 'source_l1', 'sourceL1')
+  if (src && l.source_l1 !== src) return false
+  const src2 = pick(q, 'source_l2', 'sourceL2')
+  if (src2 && l.source_l2 !== src2) return false
+  const ind = pick(q, 'industry')
+  if (ind && l.industry !== ind) return false
+  const prov = pick(q, 'province_code', 'provinceCode')
+  if (prov && l.province_code !== prov) return false
+  const act = pick(q, 'activity_id', 'activityId')
+  if (act && Number(l.activity_id) !== Number(act)) return false
+  const own = pick(q, 'owner_user_id', 'ownerUserId')
+  if (own && Number(l.owner_user_id) !== Number(own)) return false
+  const ct = pick(q, 'customer_type', 'customerType')
+  if (ct && l.customer_type !== ct) return false
+  return true
+}
+
+const pct = (a, b) => (b > 0 ? Math.round((a / b) * 1000) / 10 : 0)
+
+/**
+ * 「有效商机」判定 —— Q1 未定，取最保守的「曾判定」口径：
+ *   当前标记为有效，或任一跟进记录里判断过「有意向」。
+ * 业务若改成「只看当前标记」，把这里改成 `Number(lead.opportunity_flag) === 1` 即可。
+ */
+export function isValidOpportunity(lead) {
+  if (!lead) return false
+  if (Number(lead.opportunity_flag) === 1) return true
+  return followLogs.some((f) => Number(f.subjectId) === Number(lead.leadId) && Number(f.opportunity_judge) === 1)
+}
+
+/** 是否曾经进入过某状态（漏斗②③⑤ 必须看历史，不能只看当前 status） */
+const everIn = (leadId, statusList) =>
+  statusLogs.some((s) => Number(s.lead_id) === Number(leadId) && statusList.indexOf(s.to_status) >= 0)
+
+const hasFollow = (leadId) => followLogs.some((f) => Number(f.subjectId) === Number(leadId))
+
+/* ============================================================
+ * 报表一：市场线索总览
+ * ============================================================ */
+export function reportOverview(q) {
+  const query = q || {}
+  const rows = alive().filter((l) => inRange(l, query))
+
+  const total = rows.length
+  const newCount = rows.filter((l) => {
+    const s = pick(query, 'startDate', 'time_start')
+    const e = pick(query, 'endDate', 'time_end')
+    const t = String(l.createTime || '')
+    if (s && t < String(s)) return false
+    if (e && t > String(e) + ' 23:59:59') return false
+    return true
+  }).length
+
+  const groupCount = { PENDING: 0, ASSIGNED: 0, DONE: 0 }
+  rows.forEach((l) => {
+    const g = statusGroup(l.status)
+    if (groupCount[g] !== undefined) groupCount[g] += 1
+  })
+
+  const validOpp = rows.filter(isValidOpportunity).length
+
+  // 9 态分布
+  const statusDist = LEAD_STATUS.map((s) => {
+    const c = rows.filter((l) => l.status === s.value).length
+    return { status: s.value, label: s.label, tagType: s.tagType, group: s.group, count: c, ratio: pct(c, total) }
+  })
+
+  // 来源 TOP-N（按一级来源）
+  const l1Label = sourceLabelMap('SOURCE_L1')
+  const sourceTop = SOURCE_L1.map((s) => ({
+    value: s.value,
+    label: labelByDict(l1Label, s),
+    count: rows.filter((l) => l.source_l1 === s.value).length,
+  }))
+    .filter((x) => x.count > 0)
+    .sort((a, b) => b.count - a.count)
+
+  const sumCheck = groupCount.PENDING + groupCount.ASSIGNED + groupCount.DONE === total
+
+  return {
+    code: 200,
+    msg: '操作成功',
+    data: {
+      metrics: {
+        total,
+        newCount,
+        pending: groupCount.PENDING,
+        assigned: groupCount.ASSIGNED,
+        done: groupCount.DONE,
+        validOpp,
+        sumCheck,
+      },
+      groupDist: [
+        { group: 'PENDING', label: '待处理', count: groupCount.PENDING, ratio: pct(groupCount.PENDING, total) },
+        { group: 'ASSIGNED', label: '已分配', count: groupCount.ASSIGNED, ratio: pct(groupCount.ASSIGNED, total) },
+        { group: 'DONE', label: '已完成处理', count: groupCount.DONE, ratio: pct(groupCount.DONE, total) },
+      ],
+      statusDist,
+      sourceTop,
+      caliberNote:
+        '总量/新增/待处理/已分配/已完成/有效商机 6 项。总量按「获取时间」、新增按「录入时间」，两者不等是刻意的。' +
+        '有效商机取「曾判定」口径（待业务确认 Q1）。待处理+已分配+已完成处理 = 总量，页面据此自检。',
+    },
+  }
+}
+
+/* ============================================================
+ * 报表二：渠道贡献
+ * ============================================================ */
+export function reportChannel(q) {
+  const query = q || {}
+  const rows = alive().filter((l) => inRange(l, query))
+  const total = rows.length
+
+  const build = (list, map) =>
+    list
+      .map((s) => {
+        const sub = rows.filter((l) => l.source_l1 === s.value)
+        const valid = sub.filter(isValidOpportunity).length
+        const opp = sub.filter((l) => !!l.opportunity_id).length
+        return {
+          value: s.value,
+          label: labelByDict(map, s),
+          leadCount: sub.length,
+          validCount: valid,
+          validRate: pct(valid, sub.length),
+          oppCount: opp,
+          convRate: pct(opp, sub.length),
+        }
+      })
+      .filter((x) => x.leadCount > 0)
+      .sort((a, b) => b.leadCount - a.leadCount)
+
+  const l1Label = sourceLabelMap('SOURCE_L1')
+  const l2Label = sourceLabelMap('SOURCE_L2')
+  const byL1 = build(SOURCE_L1, l1Label)
+  const byL2 = SOURCE_L2.map((s) => {
+    const sub = rows.filter((l) => l.source_l2 === s.value)
+    return {
+      value: s.value,
+      label: labelByDict(l2Label, s),
+      parent: s.parent,
+      leadCount: sub.length,
+      validCount: sub.filter(isValidOpportunity).length,
+      oppCount: sub.filter((l) => !!l.opportunity_id).length,
+    }
+  })
+    .filter((x) => x.leadCount > 0)
+    .sort((a, b) => b.leadCount - a.leadCount)
+
+  const byActivity = activities
+    .filter((a) => !a.deleted)
+    .map((a) => {
+      const sub = rows.filter((l) => Number(l.activity_id) === Number(a.activity_id))
+      return {
+        activityId: a.activity_id,
+        activityName: a.activity_name,
+        startDate: a.start_date,
+        leadCount: sub.length,
+        validCount: sub.filter(isValidOpportunity).length,
+        oppCount: sub.filter((l) => !!l.opportunity_id).length,
+      }
+    })
+    .filter((x) => x.leadCount > 0)
+    .sort((a, b) => b.leadCount - a.leadCount)
+
+  return {
+    code: 200,
+    msg: '操作成功',
+    data: {
+      rows: byL1,
+      byL2,
+      byActivity,
+      total,
+      sumLeadCount: byL1.reduce((a, x) => a + x.leadCount, 0),
+      validTotal: rows.filter(isValidOpportunity).length,
+      oppTotal: rows.filter((l) => !!l.opportunity_id).length,
+      caliberNote:
+        '计数单位是「线索」不是「客户」。有效率 = 有效线索 ÷ 该渠道线索量；转化率 = 已转商机数 ÷ 该渠道线索量。' +
+        '有效线索取「曾判定」口径（待业务确认 Q1）；统计周期默认按获取时间区间，待业务确认 Q2。',
+    },
+  }
+}
+
+/* ============================================================
+ * 报表三：销售跟进分析
+ * ============================================================ */
+export function reportFollow(q) {
+  const query = q || {}
+  const rows = alive().filter((l) => inRange(l, query))
+  const assignedRows = rows.filter((l) => !!l.owner_user_id)
+
+  const ownerIds = [...new Set(assignedRows.map((l) => Number(l.owner_user_id)))]
+  const detail = ownerIds
+    .map((uid) => {
+      const sub = assignedRows.filter((l) => Number(l.owner_user_id) === uid)
+      const owner = (sub[0] && sub[0].ownerName) || '—'
+      const accepted = sub.filter((l) => Number(l.accept_status) === 1).length
+      const followed = sub.filter((l) => hasFollow(l.leadId)).length
+      const onTime = sub.filter((l) => l.first_follow_time && l.first_follow_deadline && String(l.first_follow_time) <= String(l.first_follow_deadline)).length
+      const withDeadline = sub.filter((l) => !!l.first_follow_deadline).length
+      const overdue = sub.filter(
+        (l) => !l.first_follow_time && l.first_follow_deadline && String(l.first_follow_deadline) < new Date().toISOString().slice(0, 19).replace('T', ' ')
+      ).length
+      return {
+        ownerId: uid,
+        ownerName: owner,
+        assigned: sub.length,
+        accepted,
+        acceptRate: pct(accepted, sub.length),
+        followed,
+        notFollowed: sub.length - followed,
+        onTime,
+        onTimeRate: pct(onTime, withDeadline),
+        overdue,
+      }
+    })
+    .sort((a, b) => b.assigned - a.assigned)
+
+  const totals = detail.reduce(
+    (a, x) => ({
+      assigned: a.assigned + x.assigned,
+      accepted: a.accepted + x.accepted,
+      followed: a.followed + x.followed,
+      notFollowed: a.notFollowed + x.notFollowed,
+      overdue: a.overdue + x.overdue,
+    }),
+    { assigned: 0, accepted: 0, followed: 0, notFollowed: 0, overdue: 0 }
+  )
+  totals.acceptRate = pct(totals.accepted, totals.assigned)
+  totals.onTimeRate = pct(
+    detail.reduce((a, x) => a + x.onTime, 0),
+    detail.reduce((a, x) => a + (x.onTimeRate > 0 ? Math.round((x.onTime * 100) / (x.onTimeRate || 1)) : 0), 0) || 1
+  )
+
+  /* 结果分布：按跟进结果统计人次（需求 5.8「不同销售人员的跟进状态及结果分布」） */
+  const scopeLeadIds = new Set(rows.map((l) => Number(l.leadId)))
+  const byResult = {}
+  followLogs
+    .filter((f) => !f.deleted && scopeLeadIds.has(Number(f.subjectId)))
+    .forEach((f) => {
+      const k = f.followResult || '未填'
+      byResult[k] = (byResult[k] || 0) + 1
+    })
+  const resultDist = Object.keys(byResult)
+    .map((k) => ({ label: k, count: byResult[k] }))
+    .sort((a, b) => b.count - a.count)
+
+  return {
+    code: 200,
+    msg: '操作成功',
+    data: {
+      rows: detail,
+      resultDist,
+      totals,
+      caliberNote:
+        '分配数按「当前负责人」归属，转交过的线索只算给最终负责人。接收率 = 已接收 ÷ 分配数；' +
+        '首跟及时率 = 首跟时间 ≤ 首跟时限的条数 ÷ 有时限的条数，时限取设置页配置（默认 24h，从分配时间起算）。' +
+        '超期 = 未首跟且已过时限。',
+    },
+  }
+}
+
+/* ============================================================
+ * 报表四：转化漏斗
+ * ============================================================ */
+export function reportFunnel(q) {
+  const query = q || {}
+  const rows = alive().filter((l) => inRange(l, query))
+
+  /* 5 阶段必须严格嵌套：后一阶段是前一阶段的子集，否则会出现「转化率 160%」这种倒挂。
+   * 曾经踩过：四段各自独立判定（有效线索与销售跟进不同源），结果漏斗中间鼓出来一块。 */
+  const s1Set = rows
+  const s2Set = s1Set.filter(isValidOpportunity)
+  // ③ 销售跟进 = 「有效线索里已经有人跟过」的，不是全量里跟过的
+  const s3Set = s2Set.filter((l) => hasFollow(l.leadId) || everIn(l.leadId, ['FOLLOWING', 'CONVERTED', 'COMPLETED']))
+  // ④ 有效商机 = ③ 里当前仍标记为有效商机的
+  const s4Set = s3Set.filter((l) => Number(l.opportunity_flag) === 1)
+  // ⑤ 正式商机 = ④ 里已创建商机记录的
+  const s5Set = s4Set.filter((l) => !!l.opportunity_id)
+
+  const s1 = s1Set.length
+  const s2 = s2Set.length
+  const s3 = s3Set.length
+  const s4 = s4Set.length
+  const s5 = s5Set.length
+
+  const stages = [
+    { key: 'register', label: '登记线索', count: s1, note: '按获取时间落在区间内的线索总数（漏斗基数）' },
+    { key: 'valid', label: '有效线索', count: s2, note: '登记线索中：商机判断=有效商机，或任一跟进判断过「有意向」（待 Q1 确认）' },
+    { key: 'followed', label: '销售跟进', count: s3, note: '有效线索中：已有跟进记录，或状态曾进入跟进中及之后' },
+    { key: 'validOpp', label: '有效商机', count: s4, note: '已跟进线索中：当前商机判断仍为「有效商机」' },
+    { key: 'opportunity', label: '正式商机', count: s5, note: '有效商机中：已创建商机记录（opportunity_id 非空）' },
+  ]
+
+  const conversions = []
+  for (let i = 1; i < stages.length; i++) {
+    const from = stages[i - 1].count
+    const to = stages[i].count
+    conversions.push({
+      from: stages[i - 1].label,
+      to: stages[i].label,
+      rate: from > 0 ? Math.round((to / from) * 1000) / 1000 : 0,
+      ratePct: pct(to, from),
+    })
+  }
+
+  const totalRate = s1 > 0 ? Math.round((s5 / s1) * 1000) / 1000 : 0
+
+  // 流失原因：无效关闭的线索按 close_reason 分组
+  const closed = rows.filter((l) => l.status === 'INVALID_CLOSED')
+  const lossReasons = CLOSE_REASON.map((r) => ({
+    value: r.value,
+    label: r.label,
+    count: closed.filter((l) => l.close_reason === r.value).length,
+  }))
+    .filter((x) => x.count > 0)
+    .sort((a, b) => b.count - a.count)
+
+  return {
+    code: 200,
+    msg: '操作成功',
+    data: {
+      stages,
+      conversions,
+      totalRate,
+      totalRatePct: pct(s5, s1),
+      lossReasons,
+      lossTotal: closed.length,
+      caliberNote:
+        '每阶段按 DISTINCT lead_id 计数，同一线索在一个阶段只计一次。' +
+        '③⑤ 阶段按状态历史统计（曾进入），不只看当前状态 —— 否则已完成线索会把漏斗后段全部抹掉。' +
+        '②④ 阶段取「曾判定」（待 Q1）；统计周期与分子分母口径待业务确认 Q2。' +
+        '流失原因只统计「无效关闭」状态的线索，「暂缓」不计入流失。',
+    },
+  }
+}
+
+/** 商机维度汇总（商机列表页顶部用） */
+export function reportOpportunity(q) {
+  const query = q || {}
+  const me = operatorNow()
+  /* 与 listOpportunities 同一套数据范围（opportunityInScope）。
+     这张卡就长在商机列表页顶上，不裁的话会出现「表里 2 条、卡里说 4 条」——
+     比数字变不变更糟，因为没人知道该信哪个。 */
+  let rows = opportunities.filter((o) => !o.deleted && opportunityInScope(o, me))
+
+  /* 时段筛选：商机统计要看「某个时间段」的数量、状态、成单率与合同金额 */
+  const tStart = pick(query, 'startDate', 'time_start')
+  const tEnd = pick(query, 'endDate', 'time_end')
+  if (tStart) rows = rows.filter((o) => String(o.createTime || '') >= String(tStart))
+  if (tEnd) rows = rows.filter((o) => String(o.createTime || '') <= String(tEnd) + ' 23:59:59')
+  const ownerId = pick(query, 'owner_user_id', 'ownerUserId')
+  if (ownerId) rows = rows.filter((o) => Number(o.owner_user_id) === Number(ownerId))
+
+  const open = rows.filter((o) => o.status === 'OPEN')
+  const win = rows.filter((o) => o.status === 'WIN')
+  const lose = rows.filter((o) => o.status === 'LOSE')
+  const amountOf = (list) => list.reduce((a, x) => a + (Number(x.amount) || 0), 0)
+  /* 合同金额只算已赢单且落定合同的，在谈金额不能拿来表示「已签多少」 */
+  const contractOf = (list) => list.reduce((a, x) => a + (Number(x.contract_amount) || 0), 0)
+
+  return {
+    code: 200,
+    msg: '操作成功',
+    data: {
+      total: rows.length,
+      open: open.length,
+      win: win.length,
+      lose: lose.length,
+      winRate: pct(win.length, win.length + lose.length),
+      openAmount: amountOf(open),
+      winAmount: amountOf(win),
+      contractAmount: contractOf(win),
+      byStage: OPP_STAGE.map((s) => ({
+        value: s.value,
+        label: s.label,
+        count: rows.filter((o) => o.stage === s.value).length,
+        amount: amountOf(rows.filter((o) => o.stage === s.value)),
+      })),
+    },
+  }
+}
+
+/** 行业分布（报表一的维度下钻用） */
+export function reportIndustry(q) {
+  const rows = alive().filter((l) => inRange(l, q))
+  const total = rows.length
+  return {
+    code: 200,
+    msg: '操作成功',
+    data: {
+      rows: INDUSTRY.map((i) => {
+        const c = rows.filter((l) => l.industry === i.value).length
+        return { value: i.value, label: i.label, count: c, ratio: pct(c, total) }
+      })
+        .filter((x) => x.count > 0)
+        .sort((a, b) => b.count - a.count),
+      total,
+    },
+  }
+}
+
+export { paginate }

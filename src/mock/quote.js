@@ -1,0 +1,1306 @@
+/* 报价单（商机与报价 → 报价单页签）—— 单据本体与状态机。
+ *
+ * 三条硬规矩（违反会让金额或状态悄悄错）：
+ *  1. **金额只由取价引擎算**。saveQuote 对每一行重新取价、重算金额，
+ *     前端传来的 lineAmountFen / unitPriceStdFen 一律忽略 ——
+ *     前端算一套、后端算一套，两套数一定会在某个版本上打架，且没人知道哪个对。
+ *  2. **状态只能经 setQuoteStatus 改**。本文件之外不许出现 `quote.status = ...`；
+ *     非法流转一律显式报错并带上「当前状态」，不做「尽量往前推」。
+ *  3. **取不到价就抛**（pricing.js 的 Q-1001/Q-1004），绝不兜底成 0 元。
+ *     0 元报价单能一路发到客户手里，而错误日志里干干净净 —— 这是最坏的失败方式。
+ *
+ * 报价单不进 clients、不进 opportunities：客户只落**名称快照**（编码选填 —— 报价发生在商机阶段，
+ * 客户档案是赢单才建的，报价必然早于建档），商机只存 opportunityId + oppNo 关联。
+ * 独立集合 `quotes`，由 src/mock/index.js 注册落盘。
+ */
+import { now, clone, paginate, pick, operatorNow, staffOf } from './engine.js'
+import { ROLE_LABEL } from './constants.js'
+import { canCap } from '../permissions.js'
+import { getMesCustomer } from './mes-customer.js'
+import { opportunities } from './data.js'
+import {
+  QUOTE_TYPES,
+  QUOTE_STATUSES,
+  QUOTE_LINE_TYPES,
+  QUOTE_SERVICE_LEVELS,
+  QUOTE_RATE_AXIS,
+  QUOTE_TYPE_LINE_TYPES,
+  QUOTE_LINE_TYPE_LEVELS,
+  QUOTE_AGE_BANDS,
+  QUOTE_DEFAULT_TAX_RATE_BP,
+  QUOTE_DEFAULT_COEF,
+  QUOTE_VALID_DAYS,
+  QUOTE_MODELS,
+  QUOTE_RATE_MATRIX,
+  QUOTE_REPAIR_CODES,
+  quotes,
+} from './quote-data.js'
+import { quotePriceDb } from './quote-data.js'
+import { priceLine, computeLineAmount, summarizeLines } from '../lib/quote/pricing.js'
+import { bpToCoef, pctToBp, toSafeNumber, fenToYuan } from '../lib/quote/money.js'
+import { AppError } from '../lib/quote/errors.js'
+
+/* ============================================================
+ * 状态机（DDL CHECK 七值与之一一对应）
+ *
+ *   DRAFT ──issue──> ISSUED ──┬──> ACCEPTED ──> CONTRACTED(终态)
+ *     └──delete(仅草稿)      ├──> REJECTED (终态)
+ *                            └──> EXPIRED ──> VOID
+ *   任意非终态 ──void──> VOID (终态)
+ *
+ * 终态 = REJECTED / CONTRACTED / VOID：没有出边。
+ * 本表是**唯一**的流转依据，页面渲染按钮也读它（不要在前端再写一份 if/else）。
+ * ============================================================ */
+export const QUOTE_TRANSITIONS = Object.freeze({
+  DRAFT: Object.freeze(['ISSUED', 'VOID']),
+  ISSUED: Object.freeze(['ACCEPTED', 'REJECTED', 'EXPIRED', 'VOID']),
+  ACCEPTED: Object.freeze(['CONTRACTED', 'VOID']),
+  EXPIRED: Object.freeze(['VOID']),
+  REJECTED: Object.freeze([]),
+  CONTRACTED: Object.freeze([]),
+  VOID: Object.freeze([]),
+})
+
+/** 只有草稿可编辑 / 可删 */
+const EDITABLE = 'DRAFT'
+
+/** 折扣系数（百分数）允许区间：50（5 折）–100（原价）—— team-lead 裁决的硬边界 */
+const COEF_MIN = 50
+const COEF_MAX = 100
+
+/** 一行明细的折扣（百分数）：不传/空 = 100；转不成数字的交给 priceOneLine 报错 */
+function lineCoefficient(raw) {
+  const v = raw.coefficient
+  return v === undefined || v === null || v === '' ? QUOTE_DEFAULT_COEF : Number(v)
+}
+
+const statusLabelOf = (code) => (QUOTE_STATUSES.find((s) => s.value === code) || {}).label || code
+const isQuoteType = (code) => QUOTE_TYPES.some((t) => t.value === code)
+const isLineType = (code) => QUOTE_LINE_TYPES.some((t) => t.value === code)
+
+/** 能力缺失：403 + 说清是哪个能力（与 api.js 的 denyCap 同一写法） */
+function denyCap(me, cap, label) {
+  return {
+    code: 403,
+    msg: `当前角色（${ROLE_LABEL[me && me.role] || (me && me.role) || '未登录'}）没有「${label}」权限`,
+    cap,
+  }
+}
+
+/**
+ * 业务错误 → 统一响应。
+ * code 固定 500（与 mock 层其余模块 200/403/500 口径一致，页面只判 code!==200），
+ * 但**必须带 bizCode + retryable**：参数/配置类错误不可重试，系统类可重试。
+ * 一律 500 而不分类，就是让调用方无法决定「重试还是改输入」。
+ */
+function fail(err) {
+  /* extra 里带结构化定位信息（目前是 lineNo）：页面要标红哪一行，不该靠正则去啃中文 msg */
+  return { code: 500, msg: err.message, bizCode: err.bizCode, retryable: err.retryable, ...(err.extra || {}) }
+}
+
+/** 参数错（Q-1004，不可重试）的简写 */
+const invalid = (detail) => fail(new AppError('Q-1004', detail))
+
+/** 金额/系数转安全整数：超 2^53 显式报系统错，不静默丢精度 */
+function safeFen(v, field) {
+  try {
+    return toSafeNumber(v)
+  } catch (e) {
+    throw new AppError('Q-9999', `${field} 超出安全整数范围：${String(v)}`)
+  }
+}
+
+/* ============================================================
+ * 单号：Q + YYYYMM + 4 位流水，按年月独立计数
+ *
+ * 流水取「同前缀历史最大值 + 1」，**不是条数 + 1**：
+ * 按条数算的话，删掉一张单再建一张就会撞上已存在的单号，
+ * 而 quoteNo 是业务主键 —— 撞号后列表、跳转、导出全都会指错单。
+ * 流水不回收（删除的单仍参与取最大），与原系统同一口径。
+ * ============================================================ */
+function nextQuoteNo() {
+  const prefix = 'Q' + now().slice(0, 7).replace('-', '')
+  const max = quotes.reduce((n, q) => {
+    const s = String(q.quoteNo || '')
+    if (s.indexOf(prefix) !== 0) return n
+    const seq = Number(s.slice(prefix.length))
+    return Number.isFinite(seq) ? Math.max(n, seq) : n
+  }, 0)
+  return prefix + String(max + 1).padStart(4, '0')
+}
+
+function todayStr() {
+  return now().slice(0, 10)
+}
+
+/** 'YYYY-MM-DD' + n 天（用本地日期构造，避免 toISOString 的时区偏移差一天） */
+function addDays(dateStr, n) {
+  const [y, m, d] = String(dateStr).split('-').map(Number)
+  const dt = new Date(y, m - 1, d + n)
+  const p2 = (x) => String(x).padStart(2, '0')
+  return `${dt.getFullYear()}-${p2(dt.getMonth() + 1)}-${p2(dt.getDate())}`
+}
+
+/* ============================================================
+ * 取价 + 算价（一行）
+ *
+ * 单位在这里**只换一次**：
+ *   coefficient 是百分数（85 = 85 折）→ pctToBp → bpToCoef('0.85') → 进 computeLineAmount
+ * 之后全链路都是「分」，直到 DTO 出参才转元（页面自己做）。
+ * ============================================================ */
+function priceOneLine(raw, lineNo, quoteType, asof) {
+  const lineType = String(raw.lineType || raw.line_type || '').trim()
+  if (!isLineType(lineType)) {
+    throw new AppError('Q-1004', `第 ${lineNo} 行 lineType 非法：${JSON.stringify(lineType)}（允许 ${QUOTE_LINE_TYPES.map((t) => t.value).join('/')}）`)
+  }
+  /* 单据类型与行类型的配对：维修单里不许混维保行，维保单里不许混维修行。
+     不拦的话会出现「MAINT 单里挂一条维修价」这种既算不对、也没人能解释的明细。
+     配对表在 quote-data.js（页面下拉读同一张表，两边不会分叉）。 */
+  const allowed = QUOTE_TYPE_LINE_TYPES[quoteType] || []
+  if (allowed.indexOf(lineType) < 0) {
+    throw new AppError('Q-1004', `第 ${lineNo} 行：${quoteType} 单只能有 ${allowed.join('/')} 行，收到 ${lineType}`)
+  }
+
+  const quantity = Number(raw.quantity)
+  if (!Number.isInteger(quantity) || quantity <= 0) {
+    throw new AppError('Q-1004', `第 ${lineNo} 行 quantity 必须是正整数，收到 ${JSON.stringify(raw.quantity)}`)
+  }
+
+  /* 系数：不传/空 → 默认 100（原型 default_coef）；脏值直接拒，不静默改成 100。
+     范围写死 50–100（team-lead 裁决）：coefficient 是**百分数**，100 = 原价。
+     不设下界的话，把 100 手滑成 1 会算成 1 折（而且不报错，金额看着也「像个价」），
+     这种错只能靠范围校验挡住，不能靠人看。 */
+  const rawCoef = lineCoefficient(raw)
+  if (!Number.isFinite(rawCoef) || rawCoef < COEF_MIN || rawCoef > COEF_MAX) {
+    throw new AppError('Q-1004', `第 ${lineNo} 行折扣应为 ${COEF_MIN}–${COEF_MAX} 的百分数，100 为原价，收到 ${JSON.stringify(raw.coefficient)}`)
+  }
+  let coefficientBp
+  try {
+    coefficientBp = pctToBp(rawCoef, `第 ${lineNo} 行 coefficient`)
+  } catch (e) {
+    throw new AppError('Q-1004', e.message)
+  }
+
+  const modelCode = String(raw.modelCode || raw.model_code || '').trim()
+  const levelCode = String(raw.levelCode || raw.level_code || '').trim()
+  const repairCode = String(raw.repairCode || raw.repair_code || '').trim()
+
+  if (lineType === 'REPAIR_ITEM') {
+    if (!repairCode) throw new AppError('Q-1004', `第 ${lineNo} 行是维修项，必须给 repairCode`)
+  } else {
+    if (!modelCode) throw new AppError('Q-1004', `第 ${lineNo} 行必须给 modelCode`)
+    if (!levelCode) throw new AppError('Q-1004', `第 ${lineNo} 行必须给 levelCode（${(QUOTE_LINE_TYPE_LEVELS[lineType] || []).join('/')}）`)
+    /* 档位与行类型的配对，和页面下拉读同一张表（QUOTE_LINE_TYPE_LEVELS）：
+       备件服务档只能配 SPARE 行，维保行只能配 STANDARD/PRO/MAX。 */
+    const okLevels = QUOTE_LINE_TYPE_LEVELS[lineType] || []
+    if (okLevels.indexOf(levelCode) < 0) {
+      throw new AppError('Q-1004', `第 ${lineNo} 行：lineType=${lineType} 的档位只能是 ${okLevels.join('/')}，收到 ${JSON.stringify(levelCode)}`)
+    }
+  }
+
+  /* 维修行不乘年限、也不需要 service_years；维保/备件行必须有（年限区间由它严格派生） */
+  let serviceYears = null
+  if (lineType !== 'REPAIR_ITEM') {
+    serviceYears = Number(raw.serviceYears === undefined ? raw.service_years : raw.serviceYears)
+    if (!Number.isInteger(serviceYears)) {
+      throw new AppError('Q-1004', `第 ${lineNo} 行 serviceYears 必须是整数，收到 ${JSON.stringify(serviceYears)}`)
+    }
+  }
+
+  // ① 取价：命中哪条价格版本由引擎决定，本文件不猜
+  let p
+  try {
+    p = priceLine(quotePriceDb(), { lineType, modelCode, serviceYears, levelCode, repairCode, asof })
+  } catch (e) {
+    /* 引擎只知道自己「取不到」，它不知道是第几行 —— 行号在这里补上。
+       编辑页有 8 行时，一句不带行号的「型号不存在或已停用」等于让人逐行排查。 */
+    if (e instanceof AppError) {
+      const detail = String(e.detail || e.message || '')
+      const prefix = `第 ${lineNo} 行：`
+      throw new AppError(e.bizCode, detail.indexOf(prefix) === 0 ? detail : prefix + detail)
+    }
+    throw e
+  }
+
+  // ② 算价：round(标准单价 × 系数, 0) × 年限 × 数量（维修不乘年限）
+  const amount = computeLineAmount({
+    lineType,
+    unitPriceStdFen: p.unit_price_std_fen,
+    coef: bpToCoef(coefficientBp),
+    serviceYears,
+    quantity,
+  })
+
+  /* 返回 { line, coefficientBp, meta }：
+     · line 是要落库/回显的明细（coefficientBp 不进去：一条明细上同时存「85」和「8500」
+       就是同一个概念两种写法，迟早有人改一个忘一个）
+     · coefficientBp 是**算价中间量**（万分之一，BigInt），只有 summarize 用
+     · meta 是命中的价格行/维修代码行原样，只给试算接口拼「费率来源」文案用，不落库 */
+  const line = {
+    lineNo,
+    lineType,
+    modelCode,
+    serviceYears,
+    levelCode: lineType === 'REPAIR_ITEM' ? '' : levelCode,
+    repairCode: lineType === 'REPAIR_ITEM' ? repairCode : '',
+    quantity,
+    /* coefficient 存**百分数**（85 = 85 折）：业务语言就是「85 折」 */
+    coefficient: rawCoef,
+    unitPriceStdFen: safeFen(p.unit_price_std_fen, `第 ${lineNo} 行 unitPriceStdFen`),
+    unitPriceFinalFen: safeFen(amount.unitPriceFinalFen, `第 ${lineNo} 行 unitPriceFinalFen`),
+    lineAmountFen: safeFen(amount.amountFen, `第 ${lineNo} 行 lineAmountFen`),
+    // —— 以下快照字段只为「能定位这条金额是怎么来的」，页面不用渲染 ——
+    ageBand: p.age_band || '',
+    priceAsOfAt: p.price_asof_at,
+    priceSourceType: p.price_source_type,
+    priceSourceRefId: p.price_source_ref_id,
+    marketPriceSnapshotFen: p.market_price_snapshot_fen == null ? null : safeFen(p.market_price_snapshot_fen, `第 ${lineNo} 行 marketPriceSnapshotFen`),
+    rateSnapshotE6: p.rate_snapshot_e6 == null ? null : safeFen(p.rate_snapshot_e6, `第 ${lineNo} 行 rateSnapshotE6`),
+    remark: String(raw.remark || '').trim(),
+  }
+  return {
+    line,
+    coefficientBp,
+    meta: {
+      rateRow: p.rate_row || null,
+      repairRow: p.repair_code_row || null,
+      priceRow: p.price_row || null,
+    },
+  }
+}
+
+/** 整单金额汇总：summarizeLines 只认 snake_case 存储字段，这里做一次形状转换 */
+function summarize(priced, taxRateBp) {
+  const norm = priced.map(({ line: l, coefficientBp }) => ({
+    line_type: l.lineType,
+    unit_price_std_fen: l.unitPriceStdFen,
+    service_years: l.serviceYears,
+    quantity: l.quantity,
+    amount_fen: l.lineAmountFen,
+    coefficient_bp: coefficientBp,
+  }))
+  const sum = summarizeLines(norm, taxRateBp)
+  return {
+    amountInclTaxFen: safeFen(sum.amountInclTaxFen, '整单含税合计'),
+    amountExclTaxFen: safeFen(sum.amountExclTaxFen, '整单未税合计'),
+    taxFen: safeFen(sum.taxAmountFen, '整单税额'),
+    // 签发时冻结的两个派生值（对齐 q_quote.standard_amount_total_fen / min_coefficient_bp）
+    standardAmountTotalFen: safeFen(sum.standardAmountTotalFen, '折扣前标准合计'),
+    minCoefficientBp: sum.minCoefficientBp == null ? null : Number(sum.minCoefficientBp),
+  }
+}
+
+/* ============================================================
+ * 状态流转的唯一入口
+ * 本文件之外不许出现 `quote.status = ...`。
+ * ============================================================ */
+function assertTransition(q, to) {
+  const from = q.status
+  const allow = QUOTE_TRANSITIONS[from] || []
+  if (allow.indexOf(to) < 0) {
+    // 同状态重复动作单独说一句：提示「不允许流转到已发出」等于没提示
+    const why = from === to
+      ? `该动作已完成，不能重复执行`
+      : `不允许流转到「${statusLabelOf(to)}」（允许：${allow.length ? allow.map(statusLabelOf).join('/') : '无，已是终态'}）`
+    throw new AppError('Q-2003', `报价单 ${q.quoteNo} 当前状态「${statusLabelOf(from)}」，${why}`)
+  }
+}
+
+function setQuoteStatus(q, to, me) {
+  assertTransition(q, to)
+  q.status = to
+  q.updateTime = now()
+  q.updateBy = me.userId
+  q.updateByName = me.name
+  if (to === 'ISSUED') q.issuedAt = q.updateTime
+  if (to === 'ACCEPTED') q.acceptedAt = q.updateTime
+  if (to === 'CONTRACTED') q.contractedAt = q.updateTime
+}
+
+const aliveQuotes = () => quotes.filter((q) => Number(q.deleted) !== 1)
+
+/** 越界统一响应：读与写用同一句文案，前端只需按 403 分类（不必再猜是「不存在」还是「越权」） */
+const denyOutOfScope = () => ({ code: 403, msg: '该报价单不在你的数据范围内，如需查看请联系管理员' })
+
+/**
+ * 报价单数据范围 —— 与商机/线索/客户同一套思路，判断口径按团队裁定：
+ *
+ *   销售        ：本人创建  **或**  所属商机的负责人是我（两个条件取并集）
+ *   助理        ：本人创建（代录的单归他）
+ *   销售负责人  ：本部门（按**创建人**所属部门）
+ *   商务 / 超管 ：全部（商务只读，读取范围与只读权限是两件事）
+ *   其余        ：不可见（fail-closed）
+ *
+ * ★ 为什么销售要取并集而不是只看创建人：助理替销售录的单，创建人是助理、商机是销售的。
+ *   只看创建人 → 销售看不到自己商机上的单（"我让助理录的单我自己打不开"）。
+ * ★ 不挂商机的单只归创建人 —— 这正是"助理代录未挂商机的单只有他可见"的实现，不是副作用。
+ * ★ 只用于**查询出口**，绝不用来过滤 quotes 数组：写路径要靠 findQuote 全量定位
+ *   （否则越权的单连"拒绝"都拒绝不了，会变成"不存在"），单号流水也要扫全量。
+ */
+function quoteInScope(q, me) {
+  if (!q) return false
+  if (!me) return false
+  const uid = Number(me.userId)
+  switch (me.role) {
+    case 'SUPER_ADMIN':
+    case 'BOSS':
+    case 'BIZ_MANAGER':
+      return true
+    case 'SALES': {
+      if (Number(q.createBy) === uid) return true
+      if (!q.opportunityId) return false
+      // 内部引用：商机表不裁范围，这里只是读它的负责人
+      const opp = opportunities.find((o) => Number(o.oppId) === Number(q.opportunityId))
+      return !!opp && Number(opp.owner_user_id) === uid
+    }
+    case 'ASSISTANT':
+      return Number(q.createBy) === uid
+    case 'SALES_DIRECTOR': {
+      const creator = staffOf(q.createBy)
+      return !!creator && String(creator.dept || '') === String(me.dept || '')
+    }
+    default:
+      return false
+  }
+}
+const findQuote = (quoteNo) =>
+  quotes.find((q) => String(q.quoteNo) === String(quoteNo || '').trim() && Number(q.deleted) !== 1) || null
+
+/* ============================================================
+ * 对外方法（菜单/页签用；命名不许改，改前端会静默拿不到）
+ * ============================================================ */
+
+/** 枚举与可选项：页面渲染下拉/矩阵用，一次取全，不在页面里写第二份字面量 */
+export function quoteEnums() {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看报价单')
+  return {
+    code: 200,
+    msg: '操作成功',
+    data: {
+      quoteTypes: clone(QUOTE_TYPES),
+      statuses: clone(QUOTE_STATUSES),
+      lineTypes: clone(QUOTE_LINE_TYPES),
+      /* 只有 ENABLED 的型号能报（停用即不可报）；停用型号留在配置里但不出现在下拉 */
+      models: QUOTE_MODELS
+        .filter((m) => m.status === 'ENABLED')
+        .map((m) => ({ modelCode: m.model_code, modelName: m.model_name, seriesFamily: m.series_family })),
+      // 费率矩阵的两条轴：行 = 年限区间，列 = 服务档位
+      rateAxis: clone(QUOTE_RATE_AXIS),
+      /* 三条配对关系（页面渲染下拉直接读，别自己猜哪个档位配哪种行）：
+         · quoteTypeLineTypes：MAINT 单可有 MAINT_SERVICE / SPARE 行；REPAIR 单只能有 REPAIR_ITEM 行
+         · lineTypeLevels   ：MAINT_SERVICE 行只能配 STANDARD/PRO/MAX；SPARE 行只能配 SPARE；维修行无档位
+         · levels[].lineTypes：上面那张表的反查（档位 → 能配哪些行类型），SPARE 档只配 SPARE 行 */
+      quoteTypeLineTypes: clone(QUOTE_TYPE_LINE_TYPES),
+      lineTypeLevels: clone(QUOTE_LINE_TYPE_LEVELS),
+      levels: QUOTE_SERVICE_LEVELS.map((l) => ({
+        code: l.code,
+        name: l.name,
+        lineTypes: QUOTE_LINE_TYPES
+          .map((t) => t.value)
+          .filter((t) => (QUOTE_LINE_TYPE_LEVELS[t] || []).indexOf(l.code) >= 0),
+      })),
+      /* 维修行下拉：只有 ENABLED 的报价代码可选。
+         契约里没有列这一项，但维修单离开代码表就没法录，故一并给出（已在交付说明里点出）。
+         demoValue = true 的两条是补样本用的演示值，页面显示灰字「演示值」。 */
+      repairCodes: QUOTE_REPAIR_CODES
+        .filter((r) => r.status === 'ENABLED')
+        .map((r) => ({
+          repairCode: r.repair_code,
+          faultSymptom: r.fault_symptom,
+          stdPriceFen: r.std_price_fen,
+          workDaysMin: r.work_days_min,
+          workDaysMax: r.work_days_max,
+          demoValue: r.demoValue === true,
+        })),
+      /* 含税口径：**行金额是含税价**（纸面「合计金额」），税额由 taxSplit 从含税价倒拆。
+         不写进枚举的话，看报表的人会把含税当未税，差一个税率（6%）还看不出来。
+         validDays = 报价单默认有效期（天），页面算 validTo 默认值时读它，
+         **不要在页面写死 30** —— 那是同一个业务规则的第二个事实来源。 */
+      caliber: {
+        lineAmountIsTaxInclusive: true,
+        defaultTaxRateBp: QUOTE_DEFAULT_TAX_RATE_BP,
+        validDays: QUOTE_VALID_DAYS,
+      },
+    },
+  }
+}
+
+/**
+ * 试算：**只算不存**。编辑页每敲一个格子就调它 —— 不落库、不占单号、不改任何状态。
+ *
+ * 为什么必须复用 priceOneLine / summarize 而不是另写一套：
+ * 预览与落库是两条调用路径、同一套公式。写成两套的那天起，页面显示的金额和存下来的金额
+ * 就开始各走各的，而两边都「看着合理」，没人能第一时间发现。
+ *
+ * 与 saveQuote 的两处**故意不同**：
+ *   · 折扣权限：没 `quote.price` 且某行 coefficient≠100 → 该行按 100 算并回写 coefficient，
+ *     同时给 `priceNotice`；预览阶段直接 500 会让页面一直弹红字（权限该由 UI 禁用输入框解决）。
+ *   · 不做「客户/商机」校验：试算跟报给谁没关系，先让页面把价格算出来。
+ *
+ * @param {object} payload { quoteType, taxRateBp, lines:[...] }
+ */
+export function priceQuoteLines(payload) {
+  const d = payload || {}
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '报价试算')
+
+  const rawLines = d.lines === undefined || d.lines === null ? [] : d.lines
+  if (!Array.isArray(rawLines)) return invalid('lines 必须是数组')
+
+  const taxRateBp = d.taxRateBp === undefined || d.taxRateBp === null || d.taxRateBp === ''
+    ? QUOTE_DEFAULT_TAX_RATE_BP
+    : Number(d.taxRateBp)
+  if (!Number.isInteger(taxRateBp) || taxRateBp < 0 || taxRateBp > 10000) {
+    return invalid(`taxRateBp 必须是 0–10000 的整数（基点），收到 ${JSON.stringify(d.taxRateBp)}`)
+  }
+
+  const quoteType = String(pick(d, 'quoteType', 'quote_type') || '').trim()
+  // 空明细不校验单据类型：新建页刚打开就是空表，默认值不该报错
+  if (rawLines.length > 0 && !isQuoteType(quoteType)) {
+    return invalid(`quoteType 必须是 ${QUOTE_TYPES.map((t) => t.value).join('/')}，收到 ${JSON.stringify(quoteType)}`)
+  }
+
+  const mayDiscount = canCap(me.role, 'quote.price')
+  let discountBlocked = false
+
+  const asof = now()
+  const priced = []
+  const outLines = []
+  try {
+    rawLines.forEach((raw, i) => {
+      const input = raw && typeof raw === 'object' ? clone(raw) : null
+      if (!input) throw new AppError('Q-1004', `第 ${i + 1} 行：明细行为空`, { lineNo: i + 1 })
+      const lineNo = Number(input.lineNo) > 0 ? Number(input.lineNo) : i + 1
+
+      // 无折扣权 → 该行按原价算（不改用户输入的其他任何东西）
+      if (!mayDiscount && lineCoefficient(input) !== QUOTE_DEFAULT_COEF) {
+        input.coefficient = QUOTE_DEFAULT_COEF
+        discountBlocked = true
+      }
+
+      /* 行号既写进 msg（给人看），也放进 extra.lineNo（给页面标红第几行用）。
+         页面要定位「哪一行错了」不该靠解析中文句子。 */
+      let one
+      try {
+        one = priceOneLine(input, lineNo, quoteType, asof)
+      } catch (e) {
+        if (e instanceof AppError) throw new AppError(e.bizCode, e.detail, { ...(e.extra || {}), lineNo })
+        throw e
+      }
+      priced.push(one)
+
+      const l = one.line
+      const model = QUOTE_MODELS.find((m) => m.model_code === l.modelCode) || null
+      const level = QUOTE_SERVICE_LEVELS.find((x) => x.code === l.levelCode) || null
+      const rc = one.meta.repairRow
+      outLines.push({
+        lineNo: l.lineNo,
+        lineType: l.lineType,
+        modelCode: l.modelCode,
+        modelName: model ? model.model_name : '',
+        serviceYears: l.serviceYears,
+        ageBand: l.ageBand,
+        levelCode: l.levelCode,
+        levelName: level ? level.name : '',
+        repairCode: l.repairCode,
+        // 维修行才有故障现象与演示值标记；维保/备件行给空/false，别让页面出现 undefined
+        faultSymptom: rc ? rc.fault_symptom : '',
+        demoValue: rc ? rc.demoValue === true : false,
+        quantity: l.quantity,
+        coefficient: l.coefficient,
+        unitPriceStdFen: l.unitPriceStdFen,
+        unitPriceFinalFen: l.unitPriceFinalFen,
+        lineAmountFen: l.lineAmountFen,
+        rateText: rateTextOf(l, one.meta),
+        remark: l.remark,
+      })
+    })
+    const totals = summarize(priced, taxRateBp)
+    const discountAmountFen = totals.standardAmountTotalFen - totals.amountInclTaxFen
+    const data = {
+      lines: outLines,
+      summary: {
+        standardAmountTotalFen: totals.standardAmountTotalFen,
+        discountAmountFen,
+        amountExclTaxFen: totals.amountExclTaxFen,
+        taxFen: totals.taxFen,
+        amountInclTaxFen: totals.amountInclTaxFen,
+        taxRateBp,
+      },
+    }
+    if (discountBlocked) data.priceNotice = '当前角色无改折扣权限，已按原价计算'
+    return { code: 200, msg: '操作成功', data }
+  } catch (e) {
+    // 取不到价（Q-1001）与字段非法（Q-1004）都带 bizCode + 第 N 行，页面能直接定位；不返回任何金额
+    if (e instanceof AppError) return fail(e)
+    throw e
+  }
+}
+
+/**
+ * 试算行的「费率来源」文案。给页面一个能直接显示的说法，不用它自己换算。
+ *
+ * ★ 费率单位（这里最容易读错，务必看成对的两行）：
+ *   rate_e6 = 10000  →  倍数 rate_e6 / 1e6 = 0.01   →  整机价 × 0.01 = **整机价的 1%**
+ *   rate_e6 =  3000  →  倍数 rate_e6 / 1e6 = 0.003  →  整机价 × 0.003 = **整机价的 0.3%**
+ *   也就是：**倍数 = rate_e6 / 1e6，百分数 = rate_e6 / 1e4**，两者差 100 倍，别混。
+ *   （实测 H100 整机价 360 万：×0.01 = 3.6 万/台/年 ✓；×0.003 = 1.08 万 ✓。
+ *     若把 1.000 当"倍数"，会算成 360 万 —— 差 100 倍，而且金额看着也"像个数"。）
+ *
+ * 所以文案**同时给倍数与百分数**，并把基准写成「整机价」：
+ *   `全局费率档 · 整机价 × 0.01（1.000%）`
+ * 只写 `1.000%` 时，读的人不知道"百分之几的对象是整机价"，容易理解成 1.000 倍；
+ * 只写 `× 0.01` 又没人愿意心算百分比。两个都给，谁都不用换算。
+ */
+function rateTextOf(line, meta) {
+  if (line.lineType === 'REPAIR_ITEM') return '报价代码'
+  const row = meta.rateRow
+  if (!row) return ''
+  if (row.price_mode === 'FIXED_UNIT_PRICE') return '固定单价'
+  const e6 = Number(row.rate_e6)
+  const ratio = ratioTextOf(e6)
+  // 百分数固定 3 位小数（价目表精度就是 3 位，多了是假的精确）
+  const pct = (e6 / 10000).toFixed(3)
+  return `${Number(row.model_id) === 0 ? '全局费率档' : '型号例外'} · 整机价 × ${ratio}（${pct}%）`
+}
+
+/** rate_e6 → 倍数文本（去掉末尾 0）：10000 → '0.01'，3000 → '0.003'，100000 → '1' */
+function ratioTextOf(e6) {
+  const s = String(Math.abs(e6)).padStart(7, '0')
+  const intPart = s.slice(0, s.length - 6)
+  const frac = s.slice(-6).replace(/0+$/, '')
+  return (e6 < 0 ? '-' : '') + (frac ? `${intPart}.${frac}` : intPart)
+}
+
+/**
+ * 报价单列表。
+ * @param {object} q keyword / status / customerCode / opportunityId / quoteType / pageNum / pageSize
+ */
+export function listQuotes(q) {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看报价单')
+  const query = q || {}
+  // 范围裁剪在查询出口：数组保持全量，写路径与单号流水不受影响
+  let rows = aliveQuotes().filter((x) => quoteInScope(x, me))
+
+  const status = pick(query, 'status')
+  if (status) {
+    const want = String(status).split(',').map((s) => s.trim()).filter(Boolean)
+    rows = rows.filter((x) => want.indexOf(x.status) >= 0)
+  }
+  const customerCode = pick(query, 'customerCode', 'customer_code')
+  if (customerCode) rows = rows.filter((x) => String(x.customerCode).toUpperCase() === String(customerCode).trim().toUpperCase())
+  const opportunityId = pick(query, 'opportunityId', 'opportunity_id')
+  if (opportunityId) rows = rows.filter((x) => Number(x.opportunityId) === Number(opportunityId))
+  const quoteType = pick(query, 'quoteType', 'quote_type')
+  if (quoteType) rows = rows.filter((x) => x.quoteType === quoteType)
+
+  const kw = pick(query, 'keyword')
+  if (kw) {
+    const k = String(kw).toLowerCase().trim()
+    rows = rows.filter((x) =>
+      [x.quoteNo, x.customerName, x.oppNo, x.contactName, x.createByName]
+        .some((v) => String(v || '').toLowerCase().indexOf(k) >= 0))
+  }
+
+  /* 新的在前：createTime 降序，同秒再按单号降序（保证翻页顺序稳定） */
+  rows = rows.slice().sort((a, b) =>
+    String(b.createTime).localeCompare(String(a.createTime)) || String(b.quoteNo).localeCompare(String(a.quoteNo)))
+
+  const page = paginate(rows, query)
+  const out = { code: 200, msg: '操作成功', rows: page.rows.map(clone), total: page.total }
+  /* 空态原因（与 listOpportunities 同一套三态规则）：
+     只有「范围内一条都没有」时才给字段 —— 页面据此区分「系统真没有」与「不归你看」。
+     筛选把结果筛空属于第三种情况（换条件），不给字段，否则页面会把"你搜不到"说成"你没权限"。 */
+  if (page.total === 0) {
+    const alive = aliveQuotes()
+    const scoped = alive.filter((x) => quoteInScope(x, me))
+    if (scoped.length === 0) out.emptyReason = alive.length === 0 ? 'NO_DATA' : 'OUT_OF_SCOPE'
+  }
+  return out
+}
+
+/** 报价单详情。返回副本：页面改表单不等于改库，只有 saveQuote 才落盘 */
+export function getQuote(quoteNo) {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看报价单')
+  const q = findQuote(quoteNo)
+  if (!q) return fail(new AppError('Q-4001', quoteNo))
+  if (!quoteInScope(q, me)) return denyOutOfScope()
+  /* 越界说「不在你的数据范围内」，不说「不存在」——后者会让人以为单子被删了，
+     与商机/客户两处的文案保持一致。 */
+  if (!quoteInScope(q, me)) return denyOutOfScope()
+  return { code: 200, msg: '操作成功', data: clone(q) }
+}
+
+/**
+ * 新建 / 更新报价单。
+ * 无 quoteNo = 新建（要 quote.create）；有 quoteNo = 更新（要 quote.edit，且仅草稿）。
+ *
+ * ★ 整单覆盖语义：传了哪些就按传的算，没传的行=不要了（不是「合并」）。
+ * ★ 金额、状态、单号、创建人一律后端生成：payload 里同名字段**不认**。
+ */
+export function saveQuote(payload) {
+  const d = clone(payload || {})
+  const me = operatorNow()
+  const quoteNo = String(d.quoteNo || '').trim()
+  const isCreate = !quoteNo
+  const cap = isCreate ? 'quote.create' : 'quote.edit'
+  if (!canCap(me.role, cap)) return denyCap(me, cap, isCreate ? '新建报价单' : '修改报价单')
+
+  /* 更新的前置校验放在取价**之前**：单子不存在或已发出，就不该先花一趟取价再报错，
+     更不该算出新金额后才发现不让改（那时错误提示已经跑偏了）。 */
+  const cur = isCreate ? null : findQuote(quoteNo)
+  if (!isCreate) {
+    if (!cur) return fail(new AppError('Q-4001', quoteNo))
+    /* 范围门：读被挡住、写也必须挡 —— 否则「看不到却能改」，用户以为没成功、实际数据已经动了。
+       顺序是 能力（上面）→ 范围（这里）→ 业务规则（状态/乐观锁）。 */
+    if (!quoteInScope(cur, me)) return denyOutOfScope()
+    if (cur.status !== EDITABLE) {
+      return fail(new AppError('Q-4004',
+        `报价单 ${cur.quoteNo} 当前状态「${statusLabelOf(cur.status)}」，`
+        + `${cur.status === 'ISSUED' ? '已发出不可修改' : '非草稿不可修改'}（只有草稿可以编辑）`))
+    }
+    /* 乐观锁：**必传**（team-lead 裁决 A）。
+       留成"不传就不校验"的后果很具体：两个人同时改同一张草稿，后保存的静默覆盖前者，
+       而且没有任何痕迹——报价单上有金额和折扣，这种覆盖是要出事的。
+       缺参用 Q-1004（调用方问题，改代码即可）；版本不符用 Q-2002（并发问题，重新加载即可）——
+       两者处置不同，不能混成一个码。 */
+    const rowVersion = pick(d, 'rowVersion', 'row_version')
+    if (rowVersion === undefined) {
+      return invalid(`更新必须携带 rowVersion（当前版本 ${cur.rowVersion}）：请用 getQuote 取最新版本号后再提交`)
+    }
+    if (Number(rowVersion) !== Number(cur.rowVersion)) {
+      return fail(new AppError('Q-2002', `报价单 ${cur.quoteNo}（当前版本 ${cur.rowVersion}，你提交的是 ${rowVersion}）`))
+    }
+  }
+
+  /* —— 客户：**编码选填，名称必填** ——
+     口径（team-lead 裁决）：客户档案是「赢单转客户」才产生的，而报价发生在商机阶段，
+     报价必然早于建档。把编码做成必填，等于逼人先造一个客户档案才能报价，顺序是反的。
+     所以：
+       · 不传编码 → 用调用方给的客户名（手输，≥2 字），只落名称快照
+       · 传了编码 → 必须存在且有效；**名称一律取档案里的**，避免同一单上两个客户名
+       · 更新时两个客户字段都没传 → 沿用原值（与商机字段同一口径：不传则保留，传空才清），
+         否则「只改数量」这种更新会因为「客户名没了」被拦下，属误伤 */
+  const hasCustomerKey = 'customerCode' in d || 'customer_code' in d
+    || 'customerName' in d || 'customer_name' in d
+  const rawCode = String(pick(d, 'customerCode', 'customer_code') || '').trim()
+  let customerCode = ''
+  let customerName = ''
+  let archive = null
+  if (!hasCustomerKey && cur) {
+    customerCode = String(cur.customerCode || '')
+    customerName = String(cur.customerName || '')
+  } else if (rawCode) {
+    const cust = getMesCustomer(rawCode)
+    if (cust.code !== 200) return fail(new AppError('Q-4002', rawCode))
+    if (Number(cust.data.valid) !== 1) return fail(new AppError('Q-4003', rawCode))
+    archive = cust.data
+    customerCode = archive.customerCode
+    customerName = archive.customerName
+  } else {
+    customerName = String(pick(d, 'customerName', 'customer_name') || '').trim()
+    if (customerName.length < 2) {
+      return invalid(`客户名称必填（至少 2 个字）；也可改传 customerCode 从客户档案带出。收到 ${JSON.stringify(customerName)}`)
+    }
+  }
+
+  // —— 商机：可选；给了就必须存在，oppNo 由商机带出（不接受前端传一个对不上的号） ——
+  let opportunityId = null
+  let oppNo = ''
+  const hasOppKey = 'opportunityId' in d || 'opportunity_id' in d
+  if (hasOppKey) {
+    const rawOpp = pick(d, 'opportunityId', 'opportunity_id')
+    if (rawOpp !== undefined) {
+      const opp = opportunities.find((o) => Number(o.oppId) === Number(rawOpp) && !o.deleted)
+      if (!opp) return fail(new AppError('Q-4006', `opportunityId=${rawOpp}`))
+      opportunityId = opp.oppId
+      oppNo = opp.opp_no
+    }
+  }
+
+  /* 单据类型：新建必须给；更新不给就沿用库里的 —— 后面「行类型与单据类型配对」要用它，
+     所以必须在取价之前定好，不能等落库时再兜。 */
+  const inputType = String(pick(d, 'quoteType', 'quote_type') || '').trim()
+  if (inputType && !isQuoteType(inputType)) {
+    return invalid(`quoteType 必须是 ${QUOTE_TYPES.map((t) => t.value).join('/')}，收到 ${JSON.stringify(inputType)}`)
+  }
+  const quoteType = inputType || (cur ? cur.quoteType : '')
+  if (!quoteType) return invalid(`quoteType 必须是 ${QUOTE_TYPES.map((t) => t.value).join('/')}`)
+
+  const taxRateBp = d.taxRateBp === undefined || d.taxRateBp === null || d.taxRateBp === ''
+    ? QUOTE_DEFAULT_TAX_RATE_BP
+    : Number(d.taxRateBp)
+  if (!Number.isInteger(taxRateBp) || taxRateBp < 0 || taxRateBp > 10000) {
+    return invalid(`taxRateBp 必须是 0–10000 的整数（基点），收到 ${JSON.stringify(d.taxRateBp)}`)
+  }
+
+  const validFrom = String(pick(d, 'validFrom', 'valid_from') || todayStr())
+  const validTo = String(pick(d, 'validTo', 'valid_to') || addDays(validFrom, QUOTE_VALID_DAYS))
+  if (validTo < validFrom) return invalid(`validTo（${validTo}）不能早于 validFrom（${validFrom}）`)
+
+  // —— 取价 + 算价：整单在这里一次算完，任何一行取不到价就整单失败（不留半张单） ——
+  const rawLines = d.lines === undefined || d.lines === null ? [] : d.lines
+  if (!Array.isArray(rawLines)) return invalid('lines 必须是数组')
+
+  /* 改折扣的权限闸门放在取价之前：没有 quote.price 的角色只要有一行系数 ≠ 100 就整单拒。
+     助理能建单、能录明细，但只能按原价 —— 否则他能造一张低价单让销售发出。
+     闸门先于「折扣范围」校验：没权限的人不该看到「折扣超范围」这种误导性提示。 */
+  if (!canCap(me.role, 'quote.price')) {
+    const discounted = rawLines.findIndex((raw) => lineCoefficient(raw || {}) !== QUOTE_DEFAULT_COEF)
+    if (discounted >= 0) {
+      const r = denyCap(me, 'quote.price', '改折扣')
+      return { ...r, msg: `${r.msg}：第 ${discounted + 1} 行折扣为 ${lineCoefficient(rawLines[discounted] || {})}，非原价（100）需由销售或负责人录入` }
+    }
+  }
+
+  const asof = now() // 取价基准时点 = 保存时点（原系统 D16 口径）
+  let lines
+  let totals
+  try {
+    const priced = rawLines.map((raw, i) => priceOneLine(clone(raw || {}), i + 1, quoteType, asof))
+    lines = priced.map((p) => p.line)
+    totals = summarize(priced, taxRateBp)
+  } catch (e) {
+    // 分类错误的异常 → 带 bizCode 的响应；非业务异常继续抛，不吞
+    if (e instanceof AppError) return fail(e)
+    throw e
+  }
+
+  /* 联系人/电话：页面填了就用页面的；没填才回落到客户档案（没传编码时没有档案可回落，
+     就留空 —— 不拿客户名去猜联系人） */
+  const contactName = String(pick(d, 'contactName', 'contact_name') || (archive && archive.contactName) || '').trim()
+  const contactPhone = String(pick(d, 'contactPhone', 'contact_phone') || (archive && archive.contactPhone) || '').trim()
+  const remark = String(d.remark || '').trim()
+
+  if (isCreate) {
+    const no = nextQuoteNo()
+    if (quotes.some((x) => String(x.quoteNo) === no)) {
+      /* 理论上不可达（流水取最大值 +1）；真撞上说明并发或数据被手工改过 —— 这是**系统错**，
+         不是「版本冲突」（后者是两个人正常编辑同一张单）。用 Q-9999 才不会把
+         「单据被别人改过」和「单号撞了」混成同一个码，两者的处置也不同。 */
+      return fail(new AppError('Q-9999', `单号 ${no} 已存在（流水冲突，疑似数据被手工修改），请刷新后重试`))
+    }
+    const rec = {
+      quoteNo: no,
+      quoteType,
+      status: 'DRAFT', // 新建只能是草稿：状态不接受前端指定
+      customerCode,
+      customerName,
+      opportunityId,
+      oppNo,
+      contactName,
+      contactPhone,
+      validFrom,
+      validTo,
+      taxRateBp,
+      ...totals,
+      lines,
+      remark,
+      rowVersion: 1,
+      createBy: me.userId,
+      createByName: me.name,
+      createTime: now(),
+      updateTime: now(),
+      updateBy: me.userId,
+      updateByName: me.name,
+      deleted: 0,
+    }
+    quotes.unshift(rec)
+    return { code: 200, msg: `已创建 ${no}`, data: clone(rec) }
+  }
+
+  // —— 更新（cur 已在前置校验里取到且确认是草稿）——
+  const q = cur
+
+  /* 草稿金额变化提示：**只在「输入没变、钱变了」时才给** —— 那说明是费率/价格版本被改过，
+     不是用户自己动了数量或折扣。
+     场景：销售昨天报 21.6 万给客户，今天管理员调了费率；他打开草稿改个备注再保存，
+     金额自己变成 23 万——客户那边有口头承诺，单子对不上。所以必须让他看见。
+     为什么不用「合计变了就提示」：用户改数量时合计也会变，那时弹「费率已更新」就是喊狼来了，
+     喊几次之后真正的那次也没人看。 */
+  const prevLines = Array.isArray(cur.lines) ? cur.lines : []
+  const sameInputs = (a, b) => String(a.lineType) === String(b.lineType)
+    && String(a.modelCode || '') === String(b.modelCode || '')
+    && (a.serviceYears == null ? null : Number(a.serviceYears)) === (b.serviceYears == null ? null : Number(b.serviceYears))
+    && String(a.levelCode || '') === String(b.levelCode || '')
+    && String(a.repairCode || '') === String(b.repairCode || '')
+    && Number(a.quantity) === Number(b.quantity)
+    && Number(a.coefficient) === Number(b.coefficient)
+  const priceChangedLines = lines.map((l) => {
+    const prev = prevLines.find((x) => Number(x.lineNo) === Number(l.lineNo))
+    if (!prev || !sameInputs(l, prev)) return null
+    if (Number(prev.lineAmountFen) === Number(l.lineAmountFen)) return null
+    return { lineNo: l.lineNo, fromLineAmountFen: prev.lineAmountFen, toLineAmountFen: l.lineAmountFen }
+  }).filter(Boolean)
+  const priceChangeNotice = priceChangedLines.length
+    ? {
+      message: `费率已更新：本单含税合计由 ¥${fenToYuan(cur.amountInclTaxFen)} 变为 ¥${fenToYuan(totals.amountInclTaxFen)}`
+        + `（取价时点 ${asof}）；请确认是否仍按此价报给客户`,
+      fromAmountInclTaxFen: cur.amountInclTaxFen,
+      toAmountInclTaxFen: totals.amountInclTaxFen,
+      priceAsOfAt: asof,
+      lines: priceChangedLines,
+    }
+    : null
+
+  q.quoteType = quoteType
+  q.customerCode = customerCode
+  q.customerName = customerName
+  if (hasOppKey) {
+    q.opportunityId = opportunityId
+    q.oppNo = oppNo
+  }
+  q.contactName = contactName
+  q.contactPhone = contactPhone
+  q.validFrom = validFrom
+  q.validTo = validTo
+  q.taxRateBp = taxRateBp
+  Object.keys(totals).forEach((k) => { q[k] = totals[k] })
+  q.lines = lines
+  q.remark = remark
+  q.rowVersion = Number(q.rowVersion || 1) + 1
+  q.updateTime = now()
+  q.updateBy = me.userId
+  q.updateByName = me.name
+  const saved = clone(q)
+  // 提示挂在响应上，不落库：它描述的是「这一次保存发生了什么」，不是单据属性
+  if (priceChangeNotice) saved.priceChangeNotice = priceChangeNotice
+  return { code: 200, msg: `已保存 ${q.quoteNo}`, data: saved }
+}
+
+/** 发出：DRAFT → ISSUED。校验至少有 1 行明细且金额非零（空单不许发给客户） */
+export function issueQuote(quoteNo) {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.issue')) return denyCap(me, 'quote.issue', '发出报价单')
+  const q = findQuote(quoteNo)
+  if (!q) return fail(new AppError('Q-4001', quoteNo))
+  if (!quoteInScope(q, me)) return denyOutOfScope()
+
+  /* 顺序：状态 → 明细 → 金额，全部通过才落状态。
+     先落状态再校验就得回滚，而 mock 里没有事务 —— 宁可不写，也不写一半。 */
+  try {
+    assertTransition(q, 'ISSUED')
+  } catch (e) {
+    if (e instanceof AppError) return fail(e)
+    throw e
+  }
+  if (!q.lines || q.lines.length < 1) {
+    return fail(new AppError('Q-2004', `报价单 ${q.quoteNo} 没有明细行，不能发出`))
+  }
+  if (!(Number(q.amountInclTaxFen) > 0)) {
+    return fail(new AppError('Q-2004', `报价单 ${q.quoteNo} 合计金额为 ${q.amountInclTaxFen} 分，不能发出`))
+  }
+
+  setQuoteStatus(q, 'ISSUED', me)
+  return { code: 200, msg: `已发出 ${q.quoteNo}`, data: { quoteNo: q.quoteNo, status: q.status, issuedAt: q.issuedAt } }
+}
+
+/**
+ * 客户反馈类流转（接受 / 拒绝 / 转合同 / 作废）的公共实现。
+ *
+ * 为什么要一个公共实现：四个动作的骨架完全一样（权限 → 单据存在 → 状态机 → 落状态），
+ * 各写一遍就一定会有一处忘了 assertTransition，那一处就能把已拒绝的单再「接受」回来。
+ * 差异只有三处：目标状态、能力键、是否必填原因。
+ *
+ * @param {object} opts { to, cap, label, reasonKey, needReason, missingCode }
+ */
+function moveQuote(quoteNo, opts) {
+  const me = operatorNow()
+  if (!canCap(me.role, opts.cap)) return denyCap(me, opts.cap, opts.label)
+
+  const q = findQuote(quoteNo)
+  if (!q) return fail(new AppError('Q-4001', quoteNo))
+
+  // 状态先判：状态不允许时，说「原因没填」是误导（先让人看到真正拦住他的那句）
+  try {
+    assertTransition(q, opts.to)
+  } catch (e) {
+    if (e instanceof AppError) return fail(e)
+    throw e
+  }
+
+  let reason = ''
+  if (opts.needReason) {
+    reason = String(pick(opts.payload || {}, 'reason', opts.reasonKey) || '').trim()
+    if (reason.length < 2) {
+      return fail(new AppError(opts.missingCode || 'Q-1004',
+        `${opts.label}必须填写原因（至少 2 个字），收到 ${JSON.stringify(reason)}`))
+    }
+  }
+
+  setQuoteStatus(q, opts.to, me)
+  if (reason) q[opts.reasonKey] = reason
+  return { code: 200, msg: `${opts.label}已登记 ${q.quoteNo}`, data: { quoteNo: q.quoteNo, status: q.status, [opts.reasonKey]: q[opts.reasonKey] || '' } }
+}
+
+/** 客户接受：ISSUED → ACCEPTED */
+export function acceptQuote(quoteNo) {
+  return moveQuote(quoteNo, { to: 'ACCEPTED', cap: 'quote.accept', label: '客户接受' })
+}
+
+/** 客户拒绝：ISSUED → REJECTED，必填原因（丢单分析要用，Q-2005 就是为它定义的） */
+export function rejectQuote(quoteNo, payload) {
+  return moveQuote(quoteNo, {
+    to: 'REJECTED', cap: 'quote.reject', label: '客户拒绝', reasonKey: 'rejectReason', needReason: true, missingCode: 'Q-2005', payload,
+  })
+}
+
+/** 转合同：ACCEPTED → CONTRACTED（只有客户接受过的单能进） */
+export function contractQuote(quoteNo) {
+  return moveQuote(quoteNo, { to: 'CONTRACTED', cap: 'quote.contract', label: '转合同' })
+}
+
+/** 作废：任意非终态 → VOID，必填原因（DDL 对 VOID 强制要求 void_reason） */
+export function voidQuote(quoteNo, payload) {
+  return moveQuote(quoteNo, {
+    to: 'VOID', cap: 'quote.void', label: '作废', reasonKey: 'voidReason', needReason: true, payload,
+  })
+}
+
+/** 删除：仅草稿。软删 —— 单据留档，流水不回收，删错了还能查出来 */
+export function deleteQuote(quoteNo) {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.delete')) return denyCap(me, 'quote.delete', '删除报价单')
+  const q = findQuote(quoteNo)
+  if (!q) return fail(new AppError('Q-4001', quoteNo))
+  if (!quoteInScope(q, me)) return denyOutOfScope()
+  if (q.status !== EDITABLE) {
+    return fail(new AppError('Q-4005',
+      `报价单 ${q.quoteNo} 当前状态「${statusLabelOf(q.status)}」（已发出的请走作废）`))
+  }
+  q.deleted = 1
+  q.deletedAt = now()
+  q.deletedBy = me.userId
+  q.deletedByName = me.name
+  q.updateTime = q.deletedAt
+  return { code: 200, msg: `已删除 ${q.quoteNo}`, data: { quoteNo: q.quoteNo } }
+}
+
+/** 某商机下的全部报价单（商机详情页签用） */
+export function listQuotesByOpportunity(oppId) {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看报价单')
+  const rows = aliveQuotes()
+    .filter((q) => Number(q.opportunityId) === Number(oppId))
+    .filter((x) => quoteInScope(x, me)) // 商机详情的报价记录也不能越界看到不属于自己的单
+    .sort((a, b) => String(b.createTime).localeCompare(String(a.createTime))
+      || String(b.quoteNo).localeCompare(String(a.quoteNo)))
+  return { code: 200, msg: '操作成功', rows: rows.map(clone) }
+}
+
+/* 供页面渲染按钮用：某状态下能做什么（前端不许自己再写一份流转表） */
+export function quoteActions(status) {
+  const to = QUOTE_TRANSITIONS[String(status || '')] || []
+  return {
+    canEdit: status === EDITABLE,
+    canDelete: status === EDITABLE,
+    canIssue: to.indexOf('ISSUED') >= 0,
+    canAccept: to.indexOf('ACCEPTED') >= 0,
+    canReject: to.indexOf('REJECTED') >= 0,
+    canContract: to.indexOf('CONTRACTED') >= 0,
+    canVoid: to.indexOf('VOID') >= 0,
+    next: to.slice(),
+  }
+}
+
+/* ============================================================
+ * 报价配置（费率矩阵 / 维修报价代码）—— 写入口
+ *
+ * ★ 铁律：**改配置只能「追加生效版本」或「停用」，永远不 UPDATE 数值、永远不 DELETE。**
+ *   理由不是洁癖：报价单行上存着 priceAsOfAt / priceSourceRefId / rateSnapshotE6，
+ *   `priceSourceRefId` 正指着被改的那条 id。改掉 id 里的内容 = 篡改留痕，
+ *   「当时按什么价算的」就失去物证。所以本文件**只导出 insert / retire 两个写入口**，
+ *   没有 update/delete —— 不是忘了写，是故意不提供。
+ *
+ * ★ 历史单金额为什么不会跟着变：行金额（unitPriceStdFen/lineAmountFen）落库即冻结，
+ *   任何配置变更都不回写它们。这是既有事实，不需要新机制保护。
+ *   唯一会「变」的是**未发出的草稿**——它重新保存时会按新价重算，这正确但需要提示，
+ *   见 saveQuote 里的 priceChangeNotice。
+ *
+ * ★ 配置页显示什么：一律以 asof=当前时刻调 `resolveRateRow`（与报价取价**同一个函数**）
+ *   命中那一行。配置页与报价页不可能各显示一个价 —— 这是本模块最想保住的一致性。
+ * ============================================================ */
+
+/** DDL CHECK 同源：费率上限 10%（100000 e-6） */
+const RATE_E6_MAX = 100000
+/** 表格展示口径：一天内多次调价时按 生效时点 desc、id desc（与取价排序同序） */
+const byEffectiveDesc = (a, b) => (String(a.effective_at) === String(b.effective_at)
+  ? Number(b.id) - Number(a.id)
+  : (String(a.effective_at) > String(b.effective_at) ? -1 : 1))
+
+const normalizeEffectiveAt = (v) => {
+  const s = String(v || '').trim()
+  if (!s) return now()
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return `${s} 00:00:00`
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) return s
+  return null
+}
+
+function rateRowsOfCell({ modelId, ageBand, levelCode }) {
+  return QUOTE_RATE_MATRIX
+    .filter((r) => Number(r.model_id) === Number(modelId)
+      && r.age_band === ageBand
+      && r.service_level_code === levelCode)
+    .slice()
+    .sort(byEffectiveDesc)
+}
+
+/** 费率矩阵当前视图：每格给出「此刻生效的那一行」+ 历史版本（页面照读，不许自己算） */
+export function listRateMatrix(q) {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看费率矩阵')
+  const asof = String(pick(q || {}, 'asof') || now())
+  const cells = []
+  const pushCell = (modelId, modelCode, ageBand, levelCode) => {
+    const history = rateRowsOfCell({ modelId, ageBand, levelCode })
+    const effective = history.find((r) => r.status === 'ACTIVE' && String(r.effective_at) <= asof) || null
+    const model = QUOTE_MODELS.find((m) => Number(m.id) === Number(modelId)) || null
+    cells.push({
+      modelId, modelCode: modelCode || (model ? model.model_code : ''),
+      ageBand, levelCode,
+      // 没有命中也照样给出这一格（页面要能看出来「这格是空的」而不是少一行）
+      effective: effective ? { ...clone(effective), rateText: rateTextOf({ lineType: 'MAINT_SERVICE' }, { rateRow: effective }) } : null,
+      versionCount: history.length,
+      /* 历史版本也带 rateText：口径只能有一处实现（rateTextOf），
+         页面自己拼「整机价 × N（M%）」就是第二份文案，迟早和报价单上的说法不一致。 */
+      history: history.map((r) => ({
+        ...clone(r),
+        rateText: rateTextOf({ lineType: 'MAINT_SERVICE' }, { rateRow: r }),
+      })),
+    })
+  }
+  // 全局默认格：全部年限区间 × 全部档位
+  QUOTE_AGE_BANDS.forEach((b) => QUOTE_SERVICE_LEVELS.forEach((l) => pushCell(0, '', b.code, l.code)))
+  // 型号级例外格（只列真存在的，不铺空表）
+  QUOTE_MODELS.forEach((m) => QUOTE_AGE_BANDS.forEach((b) => QUOTE_SERVICE_LEVELS.forEach((l) => {
+    if (rateRowsOfCell({ modelId: m.id, ageBand: b.code, levelCode: l.code }).length) {
+      pushCell(m.id, m.model_code, b.code, l.code)
+    }
+  })))
+  return { code: 200, msg: '操作成功', data: { asof, cells } }
+}
+
+/**
+ * 追加一版费率（改价 = 插新行，不是改旧行）。
+ * @param {object} p { modelId(0=全局), ageBand, levelCode, priceMode, rateE6|fixedUnitPriceFen,
+ *                     exceptionReason, effectiveAt? }
+ */
+export function saveRateCell(p) {
+  const d = clone(p || {})
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.config')) return denyCap(me, 'quote.config', '维护费率矩阵')
+
+  // ① 归属格
+  const modelId = d.modelId === undefined || d.modelId === null || d.modelId === '' ? 0 : Number(d.modelId)
+  if (!Number.isInteger(modelId) || modelId < 0) return invalid(`modelId 必须是 0（全局默认）或已有型号 id，收到 ${JSON.stringify(d.modelId)}`)
+  const model = modelId === 0 ? null : QUOTE_MODELS.find((m) => Number(m.id) === modelId)
+  if (modelId !== 0 && !model) return invalid(`型号不存在：modelId=${modelId}`)
+  const ageBand = String(pick(d, 'ageBand', 'age_band') || '').trim()
+  if (!QUOTE_AGE_BANDS.some((x) => x.code === ageBand)) {
+    return invalid(`ageBand 必须是 ${QUOTE_AGE_BANDS.map((x) => x.code).join('/')}，收到 ${JSON.stringify(ageBand)}`)
+  }
+  const levelCode = String(pick(d, 'levelCode', 'level_code') || '').trim()
+  if (!QUOTE_SERVICE_LEVELS.some((x) => x.code === levelCode)) {
+    return invalid(`levelCode 必须是 ${QUOTE_SERVICE_LEVELS.map((x) => x.code).join('/')}，收到 ${JSON.stringify(levelCode)}`)
+  }
+
+  // ② 价格形态与范围（DDL CHECK 同源）
+  const priceMode = String(pick(d, 'priceMode', 'price_mode') || 'RATE_OF_LIST').trim()
+  if (['RATE_OF_LIST', 'FIXED_UNIT_PRICE'].indexOf(priceMode) < 0) {
+    return invalid(`priceMode 必须是 RATE_OF_LIST / FIXED_UNIT_PRICE，收到 ${JSON.stringify(priceMode)}`)
+  }
+  let rateE6 = null
+  let fixedFen = null
+  if (priceMode === 'RATE_OF_LIST') {
+    rateE6 = Number(pick(d, 'rateE6', 'rate_e6'))
+    if (!Number.isInteger(rateE6) || rateE6 <= 0 || rateE6 > RATE_E6_MAX) {
+      return invalid(`费率必须是 1–${RATE_E6_MAX} 的整数（1e-6 单位：10000 = 整机价的 1%，上限 10%），收到 ${JSON.stringify(pick(d, 'rateE6', 'rate_e6'))}`)
+    }
+    if (Number(pick(d, 'fixedUnitPriceFen', 'fixed_unit_price_fen')) > 0) {
+      return invalid('priceMode=RATE_OF_LIST 时不能同时给固定单价')
+    }
+  } else {
+    fixedFen = Number(pick(d, 'fixedUnitPriceFen', 'fixed_unit_price_fen'))
+    if (!Number.isInteger(fixedFen) || fixedFen <= 0) {
+      return invalid(`固定单价必须 > 0（单位：分），收到 ${JSON.stringify(pick(d, 'fixedUnitPriceFen', 'fixed_unit_price_fen'))}`)
+    }
+    if (Number(pick(d, 'rateE6', 'rate_e6')) > 0) return invalid('priceMode=FIXED_UNIT_PRICE 时不能同时给费率')
+  }
+
+  // ③ 型号级行 = 型号例外，必须写清原因（DDL CHECK：exception_flag=1 时 reason 必填）
+  let exceptionFlag = 0
+  let exceptionReason = null
+  if (modelId !== 0) {
+    exceptionReason = String(pick(d, 'exceptionReason', 'exception_reason') || '').trim()
+    if (exceptionReason.length < 2) {
+      return invalid(`型号级费率必须填写「例外原因」（至少 2 个字）：说明为什么这个型号不走全局费率，收到 ${JSON.stringify(exceptionReason)}`)
+    }
+    exceptionFlag = 1
+  }
+
+  // ④ 生效时点：只支持「保存即生效」，不许早于该格上一条（防版本倒挂）
+  const eff = normalizeEffectiveAt(pick(d, 'effectiveAt', 'effective_at'))
+  if (!eff) return invalid(`effectiveAt 必须是 'YYYY-MM-DD' 或 'YYYY-MM-DD HH:MM:SS'，收到 ${JSON.stringify(pick(d, 'effectiveAt', 'effective_at'))}`)
+  const history = rateRowsOfCell({ modelId, ageBand, levelCode })
+  const latest = history[0] || null
+  if (latest && eff < String(latest.effective_at)) {
+    return invalid(`生效时点不能早于该格上一条（${latest.effective_at}），否则版本顺序倒挂、取价会取到旧值`)
+  }
+
+  // ⑤ 同一格同一时点只允许一条（唯一索引同源）
+  if (history.some((r) => String(r.effective_at) === eff)) {
+    return fail(new AppError('Q-2002', `该格在 ${eff} 已有一条费率；要改价请换一个生效时点，要停用请走 retireRateCell`))
+  }
+
+  // ⑥ 落库：追加，version_no 递增，记操作人
+  const id = QUOTE_RATE_MATRIX.reduce((n, r) => Math.max(n, Number(r.id) || 0), 0) + 1
+  const versionNo = latest ? Number(latest.version_no || 1) + 1 : 1
+  const row = {
+    id,
+    model_id: modelId,
+    model_code: model ? model.model_code : '',
+    age_band: ageBand,
+    service_level_code: levelCode,
+    price_mode: priceMode,
+    rate_e6: rateE6,
+    fixed_unit_price_fen: fixedFen,
+    exception_flag: exceptionFlag,
+    exception_reason: exceptionReason,
+    effective_at: eff,
+    version_no: versionNo,
+    status: 'ACTIVE',
+    created_by: me.name,
+    created_at: now(),
+  }
+  QUOTE_RATE_MATRIX.push(row)
+  return {
+    code: 200,
+    msg: `已追加费率版本 v${versionNo}（${eff} 起生效）`,
+    data: { ...clone(row), rateText: rateTextOf({ lineType: 'MAINT_SERVICE' }, { rateRow: row }) },
+  }
+}
+
+/** 停用某格当前生效的费率（不删行：历史单的 priceSourceRefId 还指着它） */
+export function retireRateCell(p) {
+  const d = clone(p || {})
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.config')) return denyCap(me, 'quote.config', '维护费率矩阵')
+  const modelId = d.modelId === undefined || d.modelId === null || d.modelId === '' ? 0 : Number(d.modelId)
+  const ageBand = String(pick(d, 'ageBand', 'age_band') || '').trim()
+  const levelCode = String(pick(d, 'levelCode', 'level_code') || '').trim()
+  const reason = String(pick(d, 'reason') || '').trim()
+  if (reason.length < 2) return invalid(`停用必须填写原因（至少 2 个字），收到 ${JSON.stringify(reason)}`)
+
+  /* 停用 = **停这一格**，不是停「某一版」。
+     只停最新一版会静默回落到上一版：实测 v2(2.5%) 停用后取价回落到 v1(1.5%)，
+     而提示写着「此后该档位报价将报 Q-1001」—— 说的和做的不一致，且客户会拿到一个没人决定过的价。
+     所以这里把所有 ACTIVE 版本一起停掉；每行都留单人/时间/原因，历史照样可查。 */
+  const actives = rateRowsOfCell({ modelId, ageBand, levelCode }).filter((r) => r.status === 'ACTIVE')
+  if (!actives.length) {
+    return fail(new AppError('Q-1001', `该格没有 ACTIVE 费率可停用（model_id=${modelId} age_band=${ageBand} level=${levelCode}）`))
+  }
+  const stamp = now()
+  actives.forEach((r) => {
+    r.status = 'RETIRED'
+    r.retired_by = me.name
+    r.retired_at = stamp
+    r.retire_reason = reason
+  })
+  return {
+    code: 200,
+    msg: `已停用该格全部 ${actives.length} 个生效版本（最近一版 ${actives[0].effective_at} 起）；此后该档位报价将报 Q-1001，不会兜底`,
+    data: clone(actives[0]),
+  }
+}
+
+/* ---------- 维修报价代码：同一套规则（追加版本 / 停用，不删不改） ---------- */
+
+export function listRepairCodes() {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看维修报价代码')
+  const rows = QUOTE_REPAIR_CODES.slice().sort((a, b) => (String(a.repair_code) === String(b.repair_code)
+    ? byEffectiveDesc(a, b)
+    : String(a.repair_code).localeCompare(String(b.repair_code))))
+  return { code: 200, msg: '操作成功', rows: rows.map(clone) }
+}
+
+/** 追加一版维修报价（改价 = 插新行） */
+export function saveRepairCode(p) {
+  const d = clone(p || {})
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.config')) return denyCap(me, 'quote.config', '维护维修报价代码')
+
+  const repairCode = String(pick(d, 'repairCode', 'repair_code') || '').trim()
+  if (!/^AXNV-[A-Z0-9]+-[A-Z0-9]+-\d{4}$/.test(repairCode)) {
+    return invalid(`repairCode 格式应为 AXNV-{系列}-{型号编号}-{4 位流水}，收到 ${JSON.stringify(repairCode)}`)
+  }
+  const faultSymptom = String(pick(d, 'faultSymptom', 'fault_symptom') || '').trim()
+  if (faultSymptom.length < 2) return invalid(`故障现象必填（至少 2 个字），收到 ${JSON.stringify(faultSymptom)}`)
+  const stdPriceFen = Number(pick(d, 'stdPriceFen', 'std_price_fen'))
+  if (!Number.isInteger(stdPriceFen) || stdPriceFen <= 0) {
+    return invalid(`标准价必须 > 0（单位：分），收到 ${JSON.stringify(pick(d, 'stdPriceFen', 'std_price_fen'))}`)
+  }
+  const eff = normalizeEffectiveAt(pick(d, 'effectiveAt', 'effective_at'))
+  if (!eff) return invalid(`effectiveAt 格式应为 'YYYY-MM-DD' 或 'YYYY-MM-DD HH:MM:SS'`)
+
+  const history = QUOTE_REPAIR_CODES.filter((r) => r.repair_code === repairCode)
+    .slice()
+    .sort(byEffectiveDesc)
+  const latest = history[0] || null
+  if (latest && eff < String(latest.effective_at)) {
+    return invalid(`生效时点不能早于该代码上一条（${latest.effective_at}）`)
+  }
+  if (history.some((r) => String(r.effective_at) === eff)) {
+    return fail(new AppError('Q-2002', `该代码在 ${eff} 已有一条报价；要改价请换生效时点`))
+  }
+
+  const id = QUOTE_REPAIR_CODES.reduce((n, r) => Math.max(n, Number(r.id) || 0), 0) + 1
+  const row = {
+    id,
+    repair_code: repairCode,
+    // 系列段沿用代码里的第二段（历史号遗留，只作展示，不参与匹配）
+    series_code: (latest && latest.series_code) || repairCode.split('-')[1] || '',
+    subsystem_code: (latest && latest.subsystem_code) || repairCode.split('-')[2] || '',
+    fault_symptom: faultSymptom,
+    work_days_min: latest ? latest.work_days_min : null,
+    work_days_max: latest ? latest.work_days_max : null,
+    std_price_fen: stdPriceFen,
+    effective_at: eff,
+    status: 'ENABLED',
+    created_by: me.name,
+    created_at: now(),
+  }
+  QUOTE_REPAIR_CODES.push(row)
+  return { code: 200, msg: `已追加维修报价版本（${eff} 起生效）`, data: clone(row) }
+}
+
+/** 停用维修报价代码（status=DISABLED，不删行） */
+export function retireRepairCode(p) {
+  const d = clone(p || {})
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.config')) return denyCap(me, 'quote.config', '维护维修报价代码')
+  const repairCode = String(pick(d, 'repairCode', 'repair_code') || '').trim()
+  const reason = String(pick(d, 'reason') || '').trim()
+  if (reason.length < 2) return invalid(`停用必须填写原因（至少 2 个字），收到 ${JSON.stringify(reason)}`)
+  /* 同费率：停用要停掉该代码**所有** ENABLED 版本，否则会静默回落到上一版价格。 */
+  const actives = QUOTE_REPAIR_CODES.filter((r) => r.repair_code === repairCode && r.status === 'ENABLED')
+    .slice().sort(byEffectiveDesc)
+  if (!actives.length) {
+    return fail(new AppError('Q-1001', `该代码没有 ENABLED 版本可停用：repair_code=${repairCode}`))
+  }
+  const stamp = now()
+  actives.forEach((r) => {
+    r.status = 'DISABLED'
+    r.retired_by = me.name
+    r.retired_at = stamp
+    r.retire_reason = reason
+  })
+  return {
+    code: 200,
+    msg: `已停用 ${repairCode} 的全部 ${actives.length} 个启用版本，此后报价将报 Q-1001（不兜底）`,
+    data: clone(actives[0]),
+  }
+}
