@@ -829,6 +829,19 @@ function loadQuote(quoteNo) {
   runPrice()
 }
 
+function showQuoteMutationError(result) {
+  if (result.bizCode === 'Q-4002' || result.bizCode === 'Q-4003') {
+    form.customerCode = ''
+    custOptions.value = []
+    return ElMessage.warning(`${result.msg}；请重新选择有效客户，客户名称快照已保留。`)
+  }
+  if (result.bizCode === 'Q-4004' || result.bizCode === 'Q-4005') {
+    if (form.quoteNo) loadQuote(form.quoteNo)
+    return ElMessage.warning(`${result.msg}；已刷新报价单状态。`)
+  }
+  return ElMessage.error(result.msg)
+}
+
 function fillForm(q) {
   form.quoteNo = q.quoteNo
   form.quoteType = q.quoteType
@@ -944,7 +957,7 @@ async function doSaveDraft() {
   saving.value = true
   const r = Mock.saveQuote(buildPayload())
   saving.value = false
-  if (r.code !== 200) return ElMessage.error(r.msg)
+  if (r.code !== 200) return showQuoteMutationError(r)
   ElMessage.success(r.msg)
   if (isNew.value) {
     /* 新建成功后切到该单的编辑地址：不切的话再点一次保存会又建一张新单。
@@ -973,12 +986,12 @@ async function doIssue() {
   const saved = Mock.saveQuote(buildPayload())
   if (saved.code !== 200) {
     issuing.value = false
-    return ElMessage.error(saved.msg)
+    return showQuoteMutationError(saved)
   }
   const r = Mock.issueQuote(saved.data.quoteNo)
   if (r.code !== 200) {
     issuing.value = false
-    return ElMessage.error(r.msg)
+    return showQuoteMutationError(r)
   }
   ElMessage.success(r.msg)
   if (isNew.value) {
@@ -998,7 +1011,7 @@ function doDelete() {
   )
     .then(() => {
       const r = Mock.deleteQuote(form.quoteNo)
-      if (r.code !== 200) return ElMessage.error(r.msg)
+      if (r.code !== 200) return showQuoteMutationError(r)
       ElMessage.success(r.msg)
       router.push('/opportunity?tab=quotes')
     })
