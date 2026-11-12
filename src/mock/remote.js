@@ -72,7 +72,13 @@ async function writeRows(cfg, collections, names) {
   const res = await request(`${cfg.url}${TABLE}?on_conflict=collection_key,record_key`, {
     method: 'POST', headers: headers(cfg.key, { Prefer: 'resolution=merge-duplicates,return=minimal' }), body: JSON.stringify(rows),
   })
-  if (!res.ok) throw new Error(`Supabase write failed (${res.status})`)
+  if (!res.ok) {
+    // PostgREST returns the useful constraint/policy error in its response body.
+    // Keep it visible in the console so a 400 can be diagnosed from the browser
+    // without exposing request headers or the publishable key.
+    const detail = (await res.text()).slice(0, 600)
+    throw new Error(`Supabase write failed (${res.status})${detail ? `: ${detail}` : ''}`)
+  }
 }
 function markOffline(error) {
   online = false
