@@ -1,0 +1,24 @@
+{
+  "name": "crm-app",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "CRM 2.0 · 市场线索管理与销售跟进闭环 —— 独立前端原型（Vue 3 + Element Plus）",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "2.3.2",
+    "element-plus": "2.14.7",
+    "vue": "3.5.44",
+    "vue-router": "5.4.0",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.0.10",
+    "vite": "8.3.5",
+    "wrangler": "^4.156.0"
+  }
+}
