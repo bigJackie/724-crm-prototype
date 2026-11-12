@@ -46,7 +46,8 @@
         <el-button @click="load">重试</el-button>
       </el-empty>
 
-      <table v-else class="matrix">
+      <div v-else class="matrix-scroll">
+      <table class="matrix">
         <thead>
           <tr>
             <th class="matrix__corner">使用年限</th>
@@ -69,7 +70,7 @@
                     trigger="click"
                   >
                     <template #reference>
-                      <el-button link type="primary" size="small">
+                      <el-button link type="primary" size="small" title="查看历史版本">
                         v{{ versionOf(cellOf(0, band.code, lv.code)) }} · 共 {{ cellOf(0, band.code, lv.code).versionCount }} 版
                       </el-button>
                     </template>
@@ -95,7 +96,7 @@
                   </span>
                 </div>
                 <div v-if="cellOf(0, band.code, lv.code).effective" class="cell__at muted">
-                  生效 {{ cellOf(0, band.code, lv.code).effective.effective_at }}
+                  生效 {{ dateOnly(cellOf(0, band.code, lv.code).effective.effective_at) }}
                 </div>
                 <div v-if="canConfig" class="cell__acts">
                   <el-button link type="primary" size="small" @click="openEdit(cellOf(0, band.code, lv.code), band)">改价</el-button>
@@ -112,6 +113,7 @@
           </tr>
         </tbody>
       </table>
+      </div>
     </el-card>
 
     <!-- 型号例外 -->
@@ -139,7 +141,7 @@
           </template>
         </el-table-column>
         <el-table-column label="生效时点" width="132">
-          <template #default="{ row }">{{ row.effective ? row.effective.effective_at : '—' }}</template>
+            <template #default="{ row }">{{ row.effective ? dateOnly(row.effective.effective_at) : '—' }}</template>
         </el-table-column>
         <el-table-column label="版本" width="84">
           <template #default="{ row }">
@@ -277,6 +279,7 @@ const levelName = (code) => {
 
 /* 当前生效版本：价格用后端 rateText，版本号取那一行的 version_no */
 const priceText = (cell) => (cell && cell.effective ? cell.effective.rateText || '—' : '未配置')
+const dateOnly = (value) => String(value || '').slice(0, 10) || '—'
 const versionOf = (cell) => {
   if (!cell) return ''
   if (cell.effective && cell.effective.version_no) return cell.effective.version_no
@@ -525,6 +528,16 @@ onMounted(load)
   display: flex;
   gap: 10px;
 }
+.cell__acts :deep(.el-button.is-link) {
+  min-height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+}
+.cell__meta :deep(.el-button.is-link) {
+  min-height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+}
 
 /* 历史弹层 */
 .hist {
@@ -572,9 +585,7 @@ onMounted(load)
 }
 
 @media (max-width: 900px) {
-  .matrix {
-    display: block;
-    overflow-x: auto;
-  }
+  .matrix-scroll { overflow-x: auto; }
+  .matrix { min-width: 980px; }
 }
 </style>
