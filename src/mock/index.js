@@ -28,7 +28,7 @@ import * as msgApi from './messages.js'
 import * as quoteApi from './quote.js'
 import { roleName, STAFF, SCOPE_TEXT, ROLE_LABEL } from './constants.js'
 import { actionsOf, canDo } from './engine.js'
-import { initializeRemote, syncRemote } from './remote.js'
+import { initializeRemote, resolveRemoteConflict, syncRemote } from './remote.js'
 
 /* ---------- 存档 ---------- */
 const store = createStore('crm', {
@@ -61,7 +61,20 @@ const remoteCollections = {
   fieldLogs, importRecords, messages, mesCustomers, customerOwnerMap, quotes,
   QUOTE_RATE_MATRIX, QUOTE_REPAIR_CODES, QUOTE_OPERATION_LOGS, STAFF,
 }
+const initialSeed = JSON.parse(JSON.stringify(remoteCollections))
 export const initializeOnlineStore = () => initializeRemote(remoteCollections)
+export async function resolveOnlineConflict(strategy) {
+  const resolved = await resolveRemoteConflict(strategy)
+  if (resolved) {
+    store.save()
+    bumpRev()
+  }
+  return resolved
+}
+export async function resetOnlineStore() {
+  store.save()
+  return syncRemote(remoteCollections, Object.keys(remoteCollections))
+}
 
 const restored = store.load()
 
@@ -93,6 +106,15 @@ const QUOTE_WRITE_ACTIONS = new Set(['saveQuote','issueQuote','acceptQuote','rej
  */
 function resetAll() {
   resetStore()
+  Object.entries(initialSeed).forEach(([name, seed]) => {
+    const target = remoteCollections[name]
+    if (Array.isArray(target)) target.splice(0, target.length, ...JSON.parse(JSON.stringify(seed)))
+    else {
+      Object.keys(target).forEach((key) => delete target[key])
+      Object.assign(target, JSON.parse(JSON.stringify(seed)))
+    }
+  })
+  store.save()
   api.invalidateSourceLabel()
 }
 
