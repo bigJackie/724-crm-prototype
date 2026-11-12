@@ -253,11 +253,15 @@ export async function resolveRemoteConflict(strategy) {
       applyRows(activeCollections, rows)
       rememberDirty()
     } else {
+      const remoteNames = new Set()
       rows.forEach((row) => {
         const name = COLLECTIONS.find((collection) => collection.toLowerCase() === String(row.collection_key).toLowerCase())
-        if (name && row.record_key === 'snapshot') versions.set(name, Number(row.row_version) || 1)
+        if (name && row.record_key === 'snapshot') {
+          remoteNames.add(name)
+          versions.set(name, Number(row.row_version) || 1)
+        }
       })
-      dirty.forEach((name) => { if (!versions.has(name)) versions.set(name, 0) })
+      dirty.forEach((name) => { if (!remoteNames.has(name)) versions.set(name, 0) })
       rememberVersions()
       await writeRows(cfg, activeCollections, dirty)
       dirty.clear()
