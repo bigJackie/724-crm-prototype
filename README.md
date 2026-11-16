@@ -17,22 +17,13 @@ Node ≥ 18。如果 `npm install` 报 `EACCES ... ~/.npm/_cacache`（本机 npm
 npm install --cache /tmp/npm-cache-crm
 ```
 
-## 线上地址
+## 演示说明
 
-| 项 | 值 |
-|---|---|
-| 访问地址 | https://724-crm-prototype.pages.dev |
-| 托管 | Cloudflare Pages 项目 `724-crm-prototype`（生产分支 `main`） |
-| 账号 | 2537020964@qq.com（account `c0c73cd046329e43b9d1ec6b3074e03d`） |
-| 路由模式 | Hash（`/#/lead`），Pages 无需 SPA 回退配置 |
+本项目已有在线演示环境；数据仅用于演示。当前在线原型使用共享 Supabase 数据存储，所有访问者可查看、修改并同步演示数据。请勿录入真实客户资料或凭证。访问地址与部署账号不放在源码仓库中。
 
-发布命令：
+本地启动在线同步时，将 `.env.example` 复制为 `.env.local`，填入项目 publishable key。启动后优先用本地演示数据渲染；云端连接中显示状态骨架，断网时保留本地读写并自动重试，网络恢复后读取已有云端数据再补同步。数据仍按集合快照存储；服务端版本检查会阻止同一集合的并发改动被静默覆盖，并让使用者选择云端版或本地版。转正式系统前应改为逐记录存储与业务级合并。
 
-```bash
-npx wrangler pages deploy dist --project-name=724-crm-prototype --branch=main --commit-dirty=true
-```
-
-`wrangler` 登录态过期时报 `Not logged in`，重新执行 `npx wrangler login` 授权即可。**注意：数据存浏览器 localStorage，按设备各自独立，不要录入真实客户信息。**
+「重置数据」会重置所有人共享的演示数据，确认文案会明确提示影响范围。角色切换仅用于界面演示，不构成身份认证或数据权限控制；请勿存放真实客户资料。
 
 ## 技术栈（版本已查证，2026-10-29 registry 实时读取）
 

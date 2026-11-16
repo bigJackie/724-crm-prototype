@@ -4,6 +4,13 @@ dist/
 
 # 工具临时目录
 .wrangler/
+draft_*/
+
+# 独立原型（保留在磁盘，不入库；需要跟踪时删掉本行）
+quote-prototype/
+.env
+.env.*
+!.env.example
 
 # 系统与编辑器
 .DS_Store

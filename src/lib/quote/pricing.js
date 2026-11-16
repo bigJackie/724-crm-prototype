@@ -31,10 +31,20 @@ export const AGE_BANDS = Object.freeze(['AGE_1_3', 'AGE_4_5']);
  * 年限 → 年限区间：**严格派生，不接受客户端指定，不外推**
  * 1–3 → AGE_1_3；4–5 → AGE_4_5；其它（>5、0、负数、空）→ Q-1002
  */
-export function deriveAgeBand(serviceYears) {
+export function deriveAgeBand(serviceYears, configuredBands = []) {
   const y = serviceYears;
   if (!Number.isInteger(y)) {
     throw new AppError('Q-1002', `service_years 必须是整数，收到 ${JSON.stringify(y)}`);
+  }
+  if (configuredBands.length) {
+    const hit = configuredBands.find((band) => {
+      const match = /^AGE_(\d+)_(\d+)$/.exec(String(band.code || ''));
+      const min = Number(band.min || (match && match[1]));
+      const max = Number(band.max || (match && match[2]));
+      return min > 0 && max >= min && y >= min && y <= max;
+    });
+    if (hit) return hit.code;
+    throw new AppError('Q-1002', `service_years=${y}，不在当前已配置的年限区间内（${configuredBands.map((x) => x.label || x.code).join('、')}）`);
   }
   if (y >= 1 && y <= 3) return 'AGE_1_3';
   if (y >= 4 && y <= 5) return 'AGE_4_5';
@@ -97,9 +107,10 @@ export function resolvePriceRow(db, { modelId, asof }) {
 
 /** 取维修报价代码行（WHERE repair_code=? AND status='ENABLED' AND effective_at<=?
  *   ORDER BY effective_at DESC, id DESC） */
-export function resolveRepairCodeRow(db, { repairCode, asof }) {
+export function resolveRepairCodeRow(db, { repairCode, modelCode, asof }) {
   const rows = (db.repairCodes || []).filter((r) =>
     String(r.repair_code) === String(repairCode)
+    && (r.scope !== 'MODEL' || String(r.model_code || '') === String(modelCode || ''))
     && r.status === 'ENABLED'
     && String(r.effective_at) <= String(asof));
   rows.sort((a, b) =>
@@ -189,7 +200,7 @@ export function priceLine(db, {
   }
 
   if (lineType === 'REPAIR_ITEM') {
-    const rc = resolveRepairCodeRow(db, { repairCode, asof });
+    const rc = resolveRepairCodeRow(db, { repairCode, modelCode, asof });
     // 维修单价：报价代码表只读带入，单位已是分（std_price_fen）
     const unitPriceStdFen = BigInt(rc.std_price_fen);
     return {
@@ -206,7 +217,7 @@ export function priceLine(db, {
 
   // 维保 / 备件
   const model = resolveModelRow(db, modelCode);
-  const ageBand = deriveAgeBand(serviceYears);
+  const ageBand = deriveAgeBand(serviceYears, db.ageBands || []);
   if (levelCode === 'SPARE' && lineType === 'MAINT_SERVICE') {
     throw new AppError('Q-1004', 'line_type=MAINT_SERVICE 不接受 service_level_code=SPARE（备件服务请用 line_type=SPARE）');
   }

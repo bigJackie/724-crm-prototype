@@ -17,7 +17,10 @@ import {
 } from './data.js'
 /* 报价单集合与它的配置种子同在 quote-data.js：集合必须在这里注册落盘，否则刷新就丢。
    配置（费率矩阵 / 维修报价代码）同样要落盘 —— 改完费率刷新就丢，演示时会以为没保存成功。 */
-import { quotes, QUOTE_RATE_MATRIX, QUOTE_REPAIR_CODES } from './quote-data.js'
+import {
+  quotes, QUOTE_MODELS, QUOTE_AGE_BANDS, QUOTE_SERVICE_LEVELS, QUOTE_RATE_MATRIX, QUOTE_PRICE_LIST,
+  QUOTE_REPAIR_CODES, QUOTE_SERVICE_CONTENT, QUOTE_INSPECTION_STANDARD, QUOTE_POLICY, QUOTE_OPERATION_LOGS, QUOTE_COMPANIES,
+} from './quote-data.js'
 import * as api from './api.js'
 import * as report from './report.js'
 import * as workbench from './workbench.js'
@@ -28,6 +31,7 @@ import * as msgApi from './messages.js'
 import * as quoteApi from './quote.js'
 import { roleName, STAFF, SCOPE_TEXT, ROLE_LABEL } from './constants.js'
 import { actionsOf, canDo } from './engine.js'
+import { initializeRemote, resolveRemoteConflict, syncRemote } from './remote.js'
 
 /* ---------- 存档 ---------- */
 const store = createStore('crm', {
@@ -49,10 +53,40 @@ const store = createStore('crm', {
   /* 报价单：独立集合，不进 clients / opportunities（客户与商机只存编码 + 名称快照） */
   quotes,
   /* 报价配置：费率矩阵与维修报价代码也是「会变的数据」，必须落盘 */
+  QUOTE_MODELS,
+  QUOTE_AGE_BANDS,
+  QUOTE_SERVICE_LEVELS,
   QUOTE_RATE_MATRIX,
+  QUOTE_PRICE_LIST,
   QUOTE_REPAIR_CODES,
+  QUOTE_SERVICE_CONTENT,
+  QUOTE_INSPECTION_STANDARD,
+  QUOTE_POLICY,
+  QUOTE_OPERATION_LOGS,
+  QUOTE_COMPANIES,
   STAFF,
 })
+
+const remoteCollections = {
+  leads, followLogs, assignLogs, statusLogs, opportunities, activities, dicts, clients,
+  fieldLogs, importRecords, messages, mesCustomers, customerOwnerMap, quotes,
+  QUOTE_MODELS, QUOTE_AGE_BANDS, QUOTE_SERVICE_LEVELS, QUOTE_RATE_MATRIX, QUOTE_PRICE_LIST,
+  QUOTE_REPAIR_CODES, QUOTE_SERVICE_CONTENT, QUOTE_INSPECTION_STANDARD, QUOTE_POLICY, QUOTE_OPERATION_LOGS, QUOTE_COMPANIES, STAFF,
+}
+const initialSeed = JSON.parse(JSON.stringify(remoteCollections))
+export const initializeOnlineStore = () => initializeRemote(remoteCollections)
+export async function resolveOnlineConflict(strategy) {
+  const resolved = await resolveRemoteConflict(strategy)
+  if (resolved) {
+    store.save()
+    bumpRev()
+  }
+  return resolved
+}
+export async function resetOnlineStore() {
+  store.save()
+  return syncRemote(remoteCollections, Object.keys(remoteCollections))
+}
 
 const restored = store.load()
 
@@ -62,7 +96,7 @@ const restored = store.load()
  *   所以新增写方法时先对照这里搜一遍。
  * ★ issue / contract / void 是报价单带进来的：issueQuote、contractQuote、voidQuote
  *   （都是状态流转，同样要落盘）。acceptQuote / rejectQuote 命中既有的 accept / reject 前缀。
- * ★ retire 是报价配置带进来的：retireRateCell / retireRepairCode（停用即写 status，必须落盘）。
+ * ★ retire 是报价配置带进来的：retireRepairCode（停用即写 status，必须落盘）。
  *   saveRateCell / saveRepairCode 命中 save 前缀。
  *   同理，新增写方法先看这个正则认不认。 */
 const WRITE_RE =
@@ -75,6 +109,7 @@ const RAW = { ...api, ...report, ...workbench, ...io, ...msgApi, ...quoteApi }
 /** 只读方法（这些尽管前缀像写，实际不改数据） */
 const READ_ONLY = new Set(['listLeads', 'listFollows', 'listOpportunities', 'listActivities', 'listDict', 'listStaff', 'getLead', 'getOpportunity', 'matchSubject', 'reportOverview', 'reportChannel', 'reportFollow', 'reportFunnel', 'reportOpportunity', 'reportIndustry', 'enums', 'crmMe', 'configApi', 'canDo', 'actionsOf', 'decorateLead', 'missingFields', 'canonicalDictType', 'dictOf', 'isValidOpportunity', 'workbench', 'panelOf', 'scopeOf', 'MSG_TYPE'])
 const READ_ONLY2 = new Set(['listMessages', 'unreadCount', 'scanAlerts'])
+const QUOTE_WRITE_ACTIONS = new Set(['saveQuote','issueQuote','acceptQuote','rejectQuote','contractQuote','voidQuote','deleteQuote','saveRateCell','savePriceVersion','saveRepairCode','retireRepairCode','restoreQuoteDefaults','saveQuoteCompanies'])
 
 /**
  * 重置数据：清存档 + 让派生缓存失效。
@@ -83,6 +118,15 @@ const READ_ONLY2 = new Set(['listMessages', 'unreadCount', 'scanAlerts'])
  */
 function resetAll() {
   resetStore()
+  Object.entries(initialSeed).forEach(([name, seed]) => {
+    const target = remoteCollections[name]
+    if (Array.isArray(target)) target.splice(0, target.length, ...JSON.parse(JSON.stringify(seed)))
+    else {
+      Object.keys(target).forEach((key) => delete target[key])
+      Object.assign(target, JSON.parse(JSON.stringify(seed)))
+    }
+  })
+  store.save()
   api.invalidateSourceLabel()
 }
 
@@ -123,7 +167,19 @@ Object.keys(RAW).forEach((k) => {
   Mock[k] = (...args) => {
     store.reload()
     const r = fn(...args)
+    if (QUOTE_WRITE_ACTIONS.has(k) && r && r.code === 200) {
+      const me = typeof api.crmMe === 'function' ? (api.crmMe().data || {}) : {}
+      const result = r.data || {}
+      QUOTE_OPERATION_LOGS.push({
+        id: QUOTE_OPERATION_LOGS.reduce((m, row) => Math.max(m, Number(row.id) || 0), 0) + 1,
+        action: k.replace(/([A-Z])/g, '_$1').toUpperCase(),
+        quoteNo: result.quoteNo || (args[0] && args[0].quoteNo) || (typeof args[0] === 'string' ? args[0] : ''),
+        actorId: me.userId || null, actorName: me.name || '演示用户', actorRole: me.role || null,
+        createdAt: new Date().toISOString(),
+      })
+    }
     store.save()
+    syncRemote(remoteCollections)
     bumpRev()
     return r
   }

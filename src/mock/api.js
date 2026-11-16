@@ -19,6 +19,7 @@ import {
   FOLLOW_MODE,
   FOLLOW_RESULT,
   FOLLOW_RESULT_FLAG,
+  VALID_OPPORTUNITY_RESULTS,
   INTENT_LEVEL,
   URGENCY,
   REGIONS,
@@ -172,7 +173,11 @@ export function decorateLead(l) {
     firstFollowOverdue: !l.first_follow_time && !!l.first_follow_deadline && isPast(l.first_follow_deadline),
     /* 列表/详情都靠它显示「补信用代码」提示（见 needsCreditCode 的注释） */
     needCreditCode: needsCreditCode(l),
-    actions: actionsOf(l),
+    actions: (() => {
+      const actions = actionsOf(l)
+      if (actions.CONVERT_OPP && !followLogs.some((f) => !f.deleted && Number(f.subjectId) === Number(l.leadId) && VALID_OPPORTUNITY_RESULTS.includes(f.followResult))) actions.CONVERT_OPP = false
+      return actions
+    })(),
   }
 }
 
@@ -1385,8 +1390,8 @@ export function convertToOpportunity(id, d) {
     const exist = findOpp(l.opportunity_id)
     return { code: 500, msg: '该线索已转商机 ' + ((exist && exist.opp_no) || l.opportunity_id) }
   }
-  if (Number(l.opportunity_flag) !== 1) {
-    return { code: 500, msg: '请先在线索上标记「有效商机」，再转商机' }
+  if (Number(l.opportunity_flag) !== 1 || !followLogs.some((f) => !f.deleted && Number(f.subjectId) === Number(l.leadId) && VALID_OPPORTUNITY_RESULTS.includes(f.followResult))) {
+    return { code: 500, msg: '请先将跟进结果选为「有意向」「已报价」或「已签约意向」，再转商机' }
   }
   /* 信用代码硬校验（C 方案）：转商机之后一定会走到建客户，届时 MES 靠信用代码查重。
      此刻没有代码，等转到客户才报错就晚了 —— 销售已经推进了整条流程。
@@ -2076,9 +2081,7 @@ export function saveFollow(d) {
   l.lastFollowTime = row.followTime
   if (!l.first_follow_time) l.first_follow_time = row.followTime
   if (row.nextFollowTime) l.nextFollowTime = row.nextFollowTime
-  /* 商机判断不再由界面单独录入，一律由跟进结果推导（含单向锁定）。
-     row.opportunity_judge 仍按入参原样落库 —— 报表「曾判定」口径依赖历史行，
-     但新写入不再读取它来决定线索当前结论。 */
+  /* 三种有效跟进结果都形成有效商机；旧的 opportunity_judge 仅用于历史兼容。 */
   applyFollowFlag(l, row.followResult)
 
   // 待接收状态下首次写跟进 = 自动接收（沿用 1.0「首次跟进 1→2」的先例）

@@ -33,6 +33,8 @@ export const MSG_TYPE = {
  * @param {object} opt { leadId, title, content, dedup }
  */
 export function pushMsg(userIds, t, opt = {}) {
+  // 当前可演示的发送渠道只有站内消息；关闭该渠道时不生成任何系统通知。
+  if (getConfig().channels?.system === false) return
   const ids = Array.isArray(userIds) ? userIds : [userIds]
   const dedup = opt.dedup !== false
   const key = `${t.key}:${opt.leadId || ''}:${today()}`

@@ -297,7 +297,7 @@ const cityOptions = computed(() => {
 })
 
 /** 只有销售角色能接线索；把市场/商务也列出来会让分配动作在业务上说不通 */
-const salesStaff = computed(() => (enums.value.staff || []).filter((s) => s.role === 'SALES' || s.role === 'SALES_DIRECTOR'))
+const salesStaff = computed(() => (enums.value.staff || []).filter((s) => ['SALES', 'SALES_DIRECTOR', 'ASSISTANT'].includes(s.role)))
 
 function isOverdue(t) {
   if (!t) return false

@@ -97,7 +97,7 @@ const metricCards = computed(() => {
     { key: 'pending', label: '待处理', value: m.pending ?? 0, sub: '待补全/待分配' },
     { key: 'assigned', label: '已分配', value: m.assigned ?? 0, sub: '待接收/跟进/暂缓' },
     { key: 'done', label: '已完成处理', value: m.done ?? 0, sub: '已转商机/成交/关闭' },
-    { key: 'validOpp', label: '有效商机', value: m.validOpp ?? 0, sub: '曾判定口径' },
+    { key: 'validOpp', label: '有效商机', value: m.validOpp ?? 0, sub: '有意向 / 已报价 / 已签约意向' },
   ]
 })
 

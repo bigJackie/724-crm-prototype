@@ -16,10 +16,11 @@ import {
   INDUSTRY,
   CLOSE_REASON,
   OPP_STAGE,
+  VALID_OPPORTUNITY_RESULTS,
   labelOf,
   statusGroup,
 } from './constants.js'
-import { pick, paginate, operatorNow } from './engine.js'
+import { pick, paginate, operatorNow, staffOf } from './engine.js'
 import { leads, followLogs, statusLogs, opportunities, activities } from './data.js'
 /* 报表标签统一走字典（dicts 优先、constants 兜底），见下方 labelPriority 注释 */
 import { dictOf, opportunityInScope } from './api.js'
@@ -75,14 +76,11 @@ const inRange = (l, q) => {
 const pct = (a, b) => (b > 0 ? Math.round((a / b) * 1000) / 10 : 0)
 
 /**
- * 「有效商机」判定 —— Q1 未定，取最保守的「曾判定」口径：
- *   当前标记为有效，或任一跟进记录里判断过「有意向」。
- * 业务若改成「只看当前标记」，把这里改成 `Number(lead.opportunity_flag) === 1` 即可。
+ * 已确认口径：跟进结果曾选「有意向」「已报价」「已签约意向」即算有效商机。
  */
 export function isValidOpportunity(lead) {
   if (!lead) return false
-  if (Number(lead.opportunity_flag) === 1) return true
-  return followLogs.some((f) => Number(f.subjectId) === Number(lead.leadId) && Number(f.opportunity_judge) === 1)
+  return followLogs.some((f) => !f.deleted && Number(f.subjectId) === Number(lead.leadId) && VALID_OPPORTUNITY_RESULTS.includes(f.followResult))
 }
 
 /** 是否曾经进入过某状态（漏斗②③⑤ 必须看历史，不能只看当前 status） */
@@ -156,7 +154,7 @@ export function reportOverview(q) {
       sourceTop,
       caliberNote:
         '总量/新增/待处理/已分配/已完成/有效商机 6 项。总量按「获取时间」、新增按「录入时间」，两者不等是刻意的。' +
-        '有效商机取「曾判定」口径（待业务确认 Q1）。待处理+已分配+已完成处理 = 总量，页面据此自检。',
+        '有效商机取跟进结果曾选「有意向」「已报价」「已签约意向」的线索。待处理+已分配+已完成处理 = 总量，页面据此自检。',
     },
   }
 }
@@ -328,11 +326,10 @@ export function reportFunnel(q) {
   /* 5 阶段必须严格嵌套：后一阶段是前一阶段的子集，否则会出现「转化率 160%」这种倒挂。
    * 曾经踩过：四段各自独立判定（有效线索与销售跟进不同源），结果漏斗中间鼓出来一块。 */
   const s1Set = rows
-  const s2Set = s1Set.filter(isValidOpportunity)
-  // ③ 销售跟进 = 「有效线索里已经有人跟过」的，不是全量里跟过的
-  const s3Set = s2Set.filter((l) => hasFollow(l.leadId) || everIn(l.leadId, ['FOLLOWING', 'CONVERTED', 'COMPLETED']))
-  // ④ 有效商机 = ③ 里当前仍标记为有效商机的
-  const s4Set = s3Set.filter((l) => Number(l.opportunity_flag) === 1)
+  const s2Set = s1Set.filter((l) => !!l.owner_user_id || everIn(l.leadId, ['PENDING_ACCEPT', 'FOLLOWING', 'ON_HOLD', 'CONVERTED', 'COMPLETED']))
+  const s3Set = s2Set.filter((l) => hasFollow(l.leadId))
+  // ④ 有效商机取跟进结果中曾选三种有效结果的线索。
+  const s4Set = s3Set.filter(isValidOpportunity)
   // ⑤ 正式商机 = ④ 里已创建商机记录的
   const s5Set = s4Set.filter((l) => !!l.opportunity_id)
 
@@ -344,9 +341,9 @@ export function reportFunnel(q) {
 
   const stages = [
     { key: 'register', label: '登记线索', count: s1, note: '按获取时间落在区间内的线索总数（漏斗基数）' },
-    { key: 'valid', label: '有效线索', count: s2, note: '登记线索中：商机判断=有效商机，或任一跟进判断过「有意向」（待 Q1 确认）' },
-    { key: 'followed', label: '销售跟进', count: s3, note: '有效线索中：已有跟进记录，或状态曾进入跟进中及之后' },
-    { key: 'validOpp', label: '有效商机', count: s4, note: '已跟进线索中：当前商机判断仍为「有效商机」' },
+    { key: 'assigned', label: '已分配', count: s2, note: '登记线索中：当前有负责人或历史上曾分配' },
+    { key: 'followed', label: '销售跟进', count: s3, note: '已分配线索中：至少有一条跟进记录' },
+    { key: 'validOpp', label: '有效商机', count: s4, note: '已跟进线索中：曾选有意向、已报价或已签约意向' },
     { key: 'opportunity', label: '正式商机', count: s5, note: '有效商机中：已创建商机记录（opportunity_id 非空）' },
   ]
 
@@ -386,14 +383,13 @@ export function reportFunnel(q) {
       lossTotal: closed.length,
       caliberNote:
         '每阶段按 DISTINCT lead_id 计数，同一线索在一个阶段只计一次。' +
-        '③⑤ 阶段按状态历史统计（曾进入），不只看当前状态 —— 否则已完成线索会把漏斗后段全部抹掉。' +
-        '②④ 阶段取「曾判定」（待 Q1）；统计周期与分子分母口径待业务确认 Q2。' +
+        '② 阶段包含当前有负责人或历史上曾分配的线索，③④ 阶段按跟进记录统计；统计周期按线索获取时间。' +
         '流失原因只统计「无效关闭」状态的线索，「暂缓」不计入流失。',
     },
   }
 }
 
-/** 商机维度汇总（商机列表页顶部用） */
+/** 商机维度汇总（商机列表与专项报表共用） */
 export function reportOpportunity(q) {
   const query = q || {}
   const me = operatorNow()
@@ -409,6 +405,12 @@ export function reportOpportunity(q) {
   if (tEnd) rows = rows.filter((o) => String(o.createTime || '') <= String(tEnd) + ' 23:59:59')
   const ownerId = pick(query, 'owner_user_id', 'ownerUserId')
   if (ownerId) rows = rows.filter((o) => Number(o.owner_user_id) === Number(ownerId))
+  const stage = pick(query, 'stage')
+  if (stage) rows = rows.filter((o) => o.stage === stage)
+  const status = pick(query, 'status')
+  if (status) rows = rows.filter((o) => o.status === status)
+  const keyword = String(pick(query, 'keyword') || '').trim().toLowerCase()
+  if (keyword) rows = rows.filter((o) => [o.opp_name, o.opp_no].some((v) => String(v || '').toLowerCase().includes(keyword)))
 
   const open = rows.filter((o) => o.status === 'OPEN')
   const win = rows.filter((o) => o.status === 'WIN')
@@ -435,6 +437,22 @@ export function reportOpportunity(q) {
         count: rows.filter((o) => o.stage === s.value).length,
         amount: amountOf(rows.filter((o) => o.stage === s.value)),
       })),
+      byOwner: [...new Set(rows.map((o) => Number(o.owner_user_id)))].map((id) => {
+        const owned = rows.filter((o) => Number(o.owner_user_id) === id)
+        const ownedWin = owned.filter((o) => o.status === 'WIN')
+        const ownedLose = owned.filter((o) => o.status === 'LOSE')
+        return {
+          ownerId: id,
+          ownerName: staffOf(id)?.name || owned[0]?.ownerName || String(id),
+          total: owned.length,
+          open: owned.filter((o) => o.status === 'OPEN').length,
+          win: ownedWin.length,
+          lose: ownedLose.length,
+          winRate: pct(ownedWin.length, ownedWin.length + ownedLose.length),
+          contractAmount: contractOf(ownedWin),
+        }
+      }).sort((a, b) => b.total - a.total),
+      caliberNote: '统计区间按商机创建时间选择；状态与阶段取当前值。成单率＝赢单数÷（赢单数＋丢单数）；合同金额仅累计已赢单商机中录入的合同金额，属于原型数据。',
     },
   }
 }

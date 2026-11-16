@@ -29,16 +29,28 @@ import {
   QUOTE_AGE_BANDS,
   QUOTE_DEFAULT_TAX_RATE_BP,
   QUOTE_DEFAULT_COEF,
+  QUOTE_POLICY,
   QUOTE_VALID_DAYS,
   QUOTE_MODELS,
   QUOTE_RATE_MATRIX,
+  QUOTE_PRICE_LIST,
   QUOTE_REPAIR_CODES,
   quotes,
+  QUOTE_SERVICE_CONTENT,
+  QUOTE_INSPECTION_STANDARD,
+  QUOTE_OPERATION_LOGS,
+  QUOTE_COMPANIES,
 } from './quote-data.js'
 import { quotePriceDb } from './quote-data.js'
 import { priceLine, computeLineAmount, summarizeLines } from '../lib/quote/pricing.js'
 import { bpToCoef, pctToBp, toSafeNumber, fenToYuan } from '../lib/quote/money.js'
 import { AppError } from '../lib/quote/errors.js'
+
+const QUOTE_CONFIG_SEED = {
+  models: clone(QUOTE_MODELS), ageBands: clone(QUOTE_AGE_BANDS), levels: clone(QUOTE_SERVICE_LEVELS),
+  rates: clone(QUOTE_RATE_MATRIX), prices: clone(QUOTE_PRICE_LIST), repairs: clone(QUOTE_REPAIR_CODES),
+  serviceContent: clone(QUOTE_SERVICE_CONTENT), inspectionStandard: clone(QUOTE_INSPECTION_STANDARD), policy: clone(QUOTE_POLICY), companies: clone(QUOTE_COMPANIES),
+}
 
 /* ============================================================
  * 状态机（DDL CHECK 七值与之一一对应）
@@ -65,13 +77,19 @@ export const QUOTE_TRANSITIONS = Object.freeze({
 const EDITABLE = 'DRAFT'
 
 /** 折扣系数（百分数）允许区间：50（5 折）–100（原价）—— team-lead 裁决的硬边界 */
-const COEF_MIN = 50
-const COEF_MAX = 100
+const COEF_MIN = 10
+const COEF_MAX = 200
+const defaultCoefficient = () => Number(QUOTE_POLICY.default_coef) || QUOTE_DEFAULT_COEF
 
 /** 一行明细的折扣（百分数）：不传/空 = 100；转不成数字的交给 priceOneLine 报错 */
 function lineCoefficient(raw) {
   const v = raw.coefficient
-  return v === undefined || v === null || v === '' ? QUOTE_DEFAULT_COEF : Number(v)
+  return v === undefined || v === null || v === '' ? defaultCoefficient() : Number(v)
+}
+function allowedLevelsFor(lineType) {
+  if (lineType === 'SPARE') return QUOTE_SERVICE_LEVELS.some((x) => x.code === 'SPARE') ? ['SPARE'] : []
+  if (lineType === 'MAINT_SERVICE') return QUOTE_SERVICE_LEVELS.filter((x) => x.code !== 'SPARE').map((x) => x.code)
+  return []
 }
 
 const statusLabelOf = (code) => (QUOTE_STATUSES.find((s) => s.value === code) || {}).label || code
@@ -167,12 +185,15 @@ function priceOneLine(raw, lineNo, quoteType, asof) {
   }
 
   /* 系数：不传/空 → 默认 100（原型 default_coef）；脏值直接拒，不静默改成 100。
-     范围写死 50–100（team-lead 裁决）：coefficient 是**百分数**，100 = 原价。
-     不设下界的话，把 100 手滑成 1 会算成 1 折（而且不报错，金额看着也「像个价」），
-     这种错只能靠范围校验挡住，不能靠人看。 */
+     范围沿用旧报价原型 10–200：低于 50% 需外部特批，高于 100% 表示上浮。
+     这两条业务规则在旧原型中可见，报价配置页负责维护默认折扣和上浮快捷档。 */
   const rawCoef = lineCoefficient(raw)
   if (!Number.isFinite(rawCoef) || rawCoef < COEF_MIN || rawCoef > COEF_MAX) {
     throw new AppError('Q-1004', `第 ${lineNo} 行折扣应为 ${COEF_MIN}–${COEF_MAX} 的百分数，100 为原价，收到 ${JSON.stringify(raw.coefficient)}`)
+  }
+  const discountReason = String(raw.discountReason || raw.coefficient_reason || '').trim()
+  if (rawCoef < 100 && discountReason.length < 2) {
+    throw new AppError('Q-1004', `第 ${lineNo} 行折扣低于 100%，请填写议价理由（至少 2 个字）`)
   }
   let coefficientBp
   try {
@@ -189,10 +210,10 @@ function priceOneLine(raw, lineNo, quoteType, asof) {
     if (!repairCode) throw new AppError('Q-1004', `第 ${lineNo} 行是维修项，必须给 repairCode`)
   } else {
     if (!modelCode) throw new AppError('Q-1004', `第 ${lineNo} 行必须给 modelCode`)
-    if (!levelCode) throw new AppError('Q-1004', `第 ${lineNo} 行必须给 levelCode（${(QUOTE_LINE_TYPE_LEVELS[lineType] || []).join('/')}）`)
+    if (!levelCode) throw new AppError('Q-1004', `第 ${lineNo} 行必须给 levelCode（${allowedLevelsFor(lineType).join('/')}）`)
     /* 档位与行类型的配对，和页面下拉读同一张表（QUOTE_LINE_TYPE_LEVELS）：
        备件服务档只能配 SPARE 行，维保行只能配 STANDARD/PRO/MAX。 */
-    const okLevels = QUOTE_LINE_TYPE_LEVELS[lineType] || []
+    const okLevels = allowedLevelsFor(lineType)
     if (okLevels.indexOf(levelCode) < 0) {
       throw new AppError('Q-1004', `第 ${lineNo} 行：lineType=${lineType} 的档位只能是 ${okLevels.join('/')}，收到 ${JSON.stringify(levelCode)}`)
     }
@@ -246,6 +267,7 @@ function priceOneLine(raw, lineNo, quoteType, asof) {
     quantity,
     /* coefficient 存**百分数**（85 = 85 折）：业务语言就是「85 折」 */
     coefficient: rawCoef,
+    discountReason,
     unitPriceStdFen: safeFen(p.unit_price_std_fen, `第 ${lineNo} 行 unitPriceStdFen`),
     unitPriceFinalFen: safeFen(amount.unitPriceFinalFen, `第 ${lineNo} 行 unitPriceFinalFen`),
     lineAmountFen: safeFen(amount.amountFen, `第 ${lineNo} 行 lineAmountFen`),
@@ -385,6 +407,7 @@ export function quoteEnums() {
       models: QUOTE_MODELS
         .filter((m) => m.status === 'ENABLED')
         .map((m) => ({ modelCode: m.model_code, modelName: m.model_name, seriesFamily: m.series_family })),
+      allModels: clone(QUOTE_MODELS),
       // 费率矩阵的两条轴：行 = 年限区间，列 = 服务档位
       rateAxis: clone(QUOTE_RATE_AXIS),
       /* 三条配对关系（页面渲染下拉直接读，别自己猜哪个档位配哪种行）：
@@ -392,13 +415,17 @@ export function quoteEnums() {
          · lineTypeLevels   ：MAINT_SERVICE 行只能配 STANDARD/PRO/MAX；SPARE 行只能配 SPARE；维修行无档位
          · levels[].lineTypes：上面那张表的反查（档位 → 能配哪些行类型），SPARE 档只配 SPARE 行 */
       quoteTypeLineTypes: clone(QUOTE_TYPE_LINE_TYPES),
-      lineTypeLevels: clone(QUOTE_LINE_TYPE_LEVELS),
+      lineTypeLevels: {
+        MAINT_SERVICE: allowedLevelsFor('MAINT_SERVICE'),
+        SPARE: allowedLevelsFor('SPARE'),
+        REPAIR_ITEM: [],
+      },
       levels: QUOTE_SERVICE_LEVELS.map((l) => ({
         code: l.code,
         name: l.name,
         lineTypes: QUOTE_LINE_TYPES
           .map((t) => t.value)
-          .filter((t) => (QUOTE_LINE_TYPE_LEVELS[t] || []).indexOf(l.code) >= 0),
+          .filter((t) => allowedLevelsFor(t).indexOf(l.code) >= 0),
       })),
       /* 维修行下拉：只有 ENABLED 的报价代码可选。
          契约里没有列这一项，但维修单离开代码表就没法录，故一并给出（已在交付说明里点出）。
@@ -411,6 +438,8 @@ export function quoteEnums() {
           stdPriceFen: r.std_price_fen,
           workDaysMin: r.work_days_min,
           workDaysMax: r.work_days_max,
+          scope: r.scope || 'ALL',
+          modelCode: r.model_code || '',
           demoValue: r.demoValue === true,
         })),
       /* 含税口径：**行金额是含税价**（纸面「合计金额」），税额由 taxSplit 从含税价倒拆。
@@ -421,9 +450,169 @@ export function quoteEnums() {
         lineAmountIsTaxInclusive: true,
         defaultTaxRateBp: QUOTE_DEFAULT_TAX_RATE_BP,
         validDays: QUOTE_VALID_DAYS,
+        defaultCoefficient: defaultCoefficient(),
       },
+      policy: clone(QUOTE_POLICY),
+      serviceAppendix: clone(QUOTE_SERVICE_CONTENT),
+      inspectionStandard: clone(QUOTE_INSPECTION_STANDARD),
+      appendixNotice: '以下内容迁移自原报价系统示例种子，尚未业务签核，不构成正式服务承诺。',
+      companies: clone(QUOTE_COMPANIES),
     },
   }
+}
+
+export function saveQuoteCompanies(input) {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.config')) return denyCap(me, 'quote.config', '维护服务主体')
+  const d = clone(input || {})
+  const rows = Array.isArray(d.rows) ? d.rows : []
+  if (!rows.length || rows.some((x) => !String(x.id || '').trim() || !String(x.name_cn || '').trim())) return invalid('服务主体至少保留一条，编码和中文名称必填')
+  const ids = rows.map((x) => String(x.id).trim())
+  if (new Set(ids).size !== ids.length) return invalid('服务主体编码不能重复')
+  const defaultId = String(d.defaultId || '')
+  if (!ids.includes(defaultId)) return invalid('默认服务主体必须在启用主体中')
+  QUOTE_COMPANIES.list.splice(0, QUOTE_COMPANIES.list.length, ...rows.map((x) => ({
+    id: String(x.id).trim(), name_cn: String(x.name_cn || '').trim(), name_en: String(x.name_en || '').trim(),
+    address: String(x.address || '').trim(), phone: String(x.phone || '').trim(), enabled: x.enabled !== false,
+  })))
+  QUOTE_COMPANIES.defaultId = defaultId
+  return { code: 200, msg: '服务主体已保存', data: clone(QUOTE_COMPANIES) }
+}
+
+/** 记录客户打印/另存报价件的动作；与当前演示身份和单据范围保持一致。 */
+export function addQuoteExportLog(quoteNo) {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '打印报价单')
+  const q = findQuote(quoteNo)
+  if (!q) return fail(new AppError('Q-4001', `报价单不存在：${quoteNo}`))
+  if (!quoteInScope(q, me)) return denyOutOfScope()
+  const row = {
+    id: QUOTE_OPERATION_LOGS.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1,
+    action: 'EXPORT', quoteNo: q.quoteNo, amountInclTaxFen: q.amountInclTaxFen,
+    actorId: me.userId, actorName: me.name, actorRole: me.role, createdAt: now(),
+  }
+  QUOTE_OPERATION_LOGS.push(row)
+  return { code: 200, msg: '已记录报价件打印/导出', data: clone(row) }
+}
+
+/** 报价配置页的本地/共享操作留痕（写入口由组合根统一追加）。 */
+export function quoteOperationLogs() {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.view')) return []
+  return clone(QUOTE_OPERATION_LOGS)
+}
+
+function canEditQuoteConfig(me) {
+  return canCap(me.role, 'quote.config')
+}
+
+export function saveQuoteModel(input) {
+  const me = operatorNow()
+  if (!canEditQuoteConfig(me)) return denyCap(me, 'quote.config', '维护报价型号')
+  const d = clone(input || {})
+  const code = String(d.modelCode || '').trim().toUpperCase()
+  const name = String(d.modelName || '').trim()
+  const series = String(d.seriesFamily || '').trim().toUpperCase()
+  if (!/^[A-Z0-9]{2,12}$/.test(code)) return invalid('型号码用 2–12 位大写字母或数字')
+  if (name.length < 2) return invalid('型号名称至少 2 个字')
+  if (!/^[A-Z0-9]{1,4}$/.test(series)) return invalid('系列用 1–4 位大写字母或数字')
+  const existing = QUOTE_MODELS.find((x) => x.model_code === code)
+  if (d.id && (!existing || Number(existing.id) !== Number(d.id))) return invalid('型号码是配置主键，不能修改')
+  if (existing) {
+    existing.model_name = name
+    existing.series_family = series
+  } else {
+    QUOTE_MODELS.push({ id: QUOTE_MODELS.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1, model_code: code, model_name: name, series_family: series, status: 'ENABLED' })
+  }
+  return { code: 200, msg: existing ? `已保存型号 ${code}` : `已新增型号 ${code}`, data: clone(existing || QUOTE_MODELS[QUOTE_MODELS.length - 1]) }
+}
+
+export function setQuoteModelStatus(input) {
+  const me = operatorNow()
+  if (!canEditQuoteConfig(me)) return denyCap(me, 'quote.config', '维护报价型号')
+  const d = clone(input || {})
+  const model = QUOTE_MODELS.find((x) => Number(x.id) === Number(d.id) || x.model_code === d.modelCode)
+  if (!model) return invalid('型号不存在')
+  model.status = d.status === 'DISABLED' ? 'DISABLED' : 'ENABLED'
+  return { code: 200, msg: model.status === 'ENABLED' ? `已启用 ${model.model_code}` : `已停用 ${model.model_code}（已有报价数据保留）`, data: clone(model) }
+}
+
+export function saveQuoteAgeBands(input) {
+  const me = operatorNow()
+  if (!canEditQuoteConfig(me)) return denyCap(me, 'quote.config', '维护使用年限区间')
+  const rows = clone(input && input.rows || [])
+  if (!rows.length) return invalid('至少保留一个使用年限区间')
+  const normalized = rows.map((r) => ({
+    code: `AGE_${Number(r.min)}_${Number(r.max)}`,
+    label: `${Number(r.min)}–${Number(r.max)} 年`, min: Number(r.min), max: Number(r.max),
+  })).sort((a, b) => a.min - b.min)
+  for (let i = 0; i < normalized.length; i += 1) {
+    const r = normalized[i]
+    if (!Number.isInteger(r.min) || !Number.isInteger(r.max) || r.min < 1 || r.max < r.min) return invalid('年限起止必须为正整数，且起始年不能大于结束年')
+    if (i && r.min <= normalized[i - 1].max) return invalid(`年限区间 ${normalized[i - 1].label} 与 ${r.label} 重叠`)
+  }
+  QUOTE_AGE_BANDS.splice(0, QUOTE_AGE_BANDS.length, ...normalized)
+  return { code: 200, msg: '使用年限区间已保存', rows: clone(QUOTE_AGE_BANDS) }
+}
+
+export function saveQuoteServiceLevels(input) {
+  const me = operatorNow()
+  if (!canEditQuoteConfig(me)) return denyCap(me, 'quote.config', '维护服务档位')
+  const rows = clone(input && input.rows || [])
+  if (!rows.length) return invalid('至少保留一个服务档位')
+  const seen = new Set()
+  for (const row of rows) {
+    row.code = String(row.code || '').trim().toUpperCase()
+    row.name = String(row.name || '').trim()
+    if (!/^[A-Z0-9_]{2,16}$/.test(row.code) || row.name.length < 1) return invalid('档位编码须为 2–16 位大写字母/数字/下划线，且名称不能为空')
+    if (seen.has(row.code)) return invalid(`档位编码重复：${row.code}`)
+    seen.add(row.code)
+  }
+  if (QUOTE_SERVICE_LEVELS.some((x) => x.code === 'SPARE') && !seen.has('SPARE')) return invalid('备件档位 SPARE 正被备件报价行使用，不能移除')
+  QUOTE_SERVICE_LEVELS.splice(0, QUOTE_SERVICE_LEVELS.length, ...rows)
+  return { code: 200, msg: '服务档位已保存', rows: clone(QUOTE_SERVICE_LEVELS) }
+}
+
+export function saveQuoteAppendix(input) {
+  const me = operatorNow()
+  if (!canEditQuoteConfig(me)) return denyCap(me, 'quote.config', '维护服务内容与验机标准')
+  const d = clone(input || {})
+  if (Array.isArray(d.serviceContent)) QUOTE_SERVICE_CONTENT.splice(0, QUOTE_SERVICE_CONTENT.length, ...d.serviceContent)
+  if (Array.isArray(d.inspectionStandard)) QUOTE_INSPECTION_STANDARD.splice(0, QUOTE_INSPECTION_STANDARD.length, ...d.inspectionStandard)
+  return { code: 200, msg: '服务内容与验机标准已保存' }
+}
+
+export function saveQuotePolicy(input) {
+  const me = operatorNow()
+  if (!canEditQuoteConfig(me)) return denyCap(me, 'quote.config', '维护倍率与折扣策略')
+  const d = clone(input || {})
+  const defaultCoef = Number(d.defaultCoef)
+  const tiers = (d.markupTiers || []).map(Number).sort((a, b) => a - b)
+  if (!Number.isFinite(defaultCoef) || defaultCoef < 10 || defaultCoef > 200) return invalid('默认折扣系数须在 10%–200% 之间')
+  if (tiers.some((x) => !Number.isInteger(x) || x <= 100 || x > 200) || new Set(tiers).size !== tiers.length) return invalid('上浮档须为 101%–200% 的唯一整数')
+  QUOTE_POLICY.default_coef = defaultCoef
+  QUOTE_POLICY.markup_tiers = tiers
+  return { code: 200, msg: '倍率与折扣策略已保存', data: clone(QUOTE_POLICY) }
+}
+
+/** 配置页共用的「恢复默认配置」；只恢复报价配置，已有报价单和留痕保留。 */
+export function restoreQuoteDefaults() {
+  const me = operatorNow()
+  if (!canEditQuoteConfig(me)) return denyCap(me, 'quote.config', '恢复报价默认配置')
+  const replace = (target, seed) => target.splice(0, target.length, ...clone(seed))
+  replace(QUOTE_MODELS, QUOTE_CONFIG_SEED.models)
+  replace(QUOTE_AGE_BANDS, QUOTE_CONFIG_SEED.ageBands)
+  replace(QUOTE_SERVICE_LEVELS, QUOTE_CONFIG_SEED.levels)
+  replace(QUOTE_RATE_MATRIX, QUOTE_CONFIG_SEED.rates)
+  replace(QUOTE_PRICE_LIST, QUOTE_CONFIG_SEED.prices)
+  replace(QUOTE_REPAIR_CODES, QUOTE_CONFIG_SEED.repairs)
+  replace(QUOTE_SERVICE_CONTENT, QUOTE_CONFIG_SEED.serviceContent)
+  replace(QUOTE_INSPECTION_STANDARD, QUOTE_CONFIG_SEED.inspectionStandard)
+  QUOTE_COMPANIES.defaultId = QUOTE_CONFIG_SEED.companies.defaultId
+  QUOTE_COMPANIES.list.splice(0, QUOTE_COMPANIES.list.length, ...clone(QUOTE_CONFIG_SEED.companies.list))
+  Object.keys(QUOTE_POLICY).forEach((key) => delete QUOTE_POLICY[key])
+  Object.assign(QUOTE_POLICY, clone(QUOTE_CONFIG_SEED.policy))
+  return { code: 200, msg: '报价配置已恢复默认，现有报价单与操作留痕未受影响' }
 }
 
 /**
@@ -474,8 +663,8 @@ export function priceQuoteLines(payload) {
       const lineNo = Number(input.lineNo) > 0 ? Number(input.lineNo) : i + 1
 
       // 无折扣权 → 该行按原价算（不改用户输入的其他任何东西）
-      if (!mayDiscount && lineCoefficient(input) !== QUOTE_DEFAULT_COEF) {
-        input.coefficient = QUOTE_DEFAULT_COEF
+      if (!mayDiscount && lineCoefficient(input) !== defaultCoefficient()) {
+        input.coefficient = defaultCoefficient()
         discountBlocked = true
       }
 
@@ -509,6 +698,7 @@ export function priceQuoteLines(payload) {
         demoValue: rc ? rc.demoValue === true : false,
         quantity: l.quantity,
         coefficient: l.coefficient,
+        discountReason: String(input.discountReason || input.coefficient_reason || ''),
         unitPriceStdFen: l.unitPriceStdFen,
         unitPriceFinalFen: l.unitPriceFinalFen,
         lineAmountFen: l.lineAmountFen,
@@ -749,7 +939,7 @@ export function saveQuote(payload) {
      助理能建单、能录明细，但只能按原价 —— 否则他能造一张低价单让销售发出。
      闸门先于「折扣范围」校验：没权限的人不该看到「折扣超范围」这种误导性提示。 */
   if (!canCap(me.role, 'quote.price')) {
-    const discounted = rawLines.findIndex((raw) => lineCoefficient(raw || {}) !== QUOTE_DEFAULT_COEF)
+    const discounted = rawLines.findIndex((raw) => lineCoefficient(raw || {}) !== defaultCoefficient())
     if (discounted >= 0) {
       const r = denyCap(me, 'quote.price', '改折扣')
       return { ...r, msg: `${r.msg}：第 ${discounted + 1} 行折扣为 ${lineCoefficient(rawLines[discounted] || {})}，非原价（100）需由销售或负责人录入` }
@@ -774,6 +964,9 @@ export function saveQuote(payload) {
   const contactName = String(pick(d, 'contactName', 'contact_name') || (archive && archive.contactName) || '').trim()
   const contactPhone = String(pick(d, 'contactPhone', 'contact_phone') || (archive && archive.contactPhone) || '').trim()
   const remark = String(d.remark || '').trim()
+  const companyId = String(pick(d, 'companyId', 'company_id') || (cur && cur.companyId) || QUOTE_COMPANIES.defaultId || '')
+  const company = QUOTE_COMPANIES.list.find((x) => x.id === companyId && x.enabled !== false)
+  if (!company) return invalid(`请选择有效服务主体：${companyId || '未选择'}`)
 
   if (isCreate) {
     const no = nextQuoteNo()
@@ -789,6 +982,7 @@ export function saveQuote(payload) {
       status: 'DRAFT', // 新建只能是草稿：状态不接受前端指定
       customerCode,
       customerName,
+      companyId,
       opportunityId,
       oppNo,
       contactName,
@@ -814,6 +1008,7 @@ export function saveQuote(payload) {
 
   // —— 更新（cur 已在前置校验里取到且确认是草稿）——
   const q = cur
+  q.companyId = companyId
 
   /* 草稿金额变化提示：**只在「输入没变、钱变了」时才给** —— 那说明是费率/价格版本被改过，
      不是用户自己动了数量或折扣。
@@ -893,8 +1088,13 @@ export function issueQuote(quoteNo) {
   if (!(Number(q.amountInclTaxFen) > 0)) {
     return fail(new AppError('Q-2004', `报价单 ${q.quoteNo} 合计金额为 ${q.amountInclTaxFen} 分，不能发出`))
   }
+  const specialDiscount = (q.lines || []).find((line) => Number(line.coefficient) < 50)
+  if (specialDiscount) {
+    return fail(new AppError('Q-2004', `第 ${specialDiscount.lineNo} 行折扣低于 50%，需走特批，系统内不能直接发出`))
+  }
 
   setQuoteStatus(q, 'ISSUED', me)
+  q.companySnapshot = clone(QUOTE_COMPANIES.list.find((x) => x.id === q.companyId) || QUOTE_COMPANIES.list.find((x) => x.id === QUOTE_COMPANIES.defaultId) || {})
   return { code: 200, msg: `已发出 ${q.quoteNo}`, data: { quoteNo: q.quoteNo, status: q.status, issuedAt: q.issuedAt } }
 }
 
@@ -983,12 +1183,17 @@ export function deleteQuote(quoteNo) {
 export function listQuotesByOpportunity(oppId) {
   const me = operatorNow()
   if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看报价单')
-  const rows = aliveQuotes()
-    .filter((q) => Number(q.opportunityId) === Number(oppId))
+  const allRows = aliveQuotes().filter((q) => Number(q.opportunityId) === Number(oppId))
+  const rows = allRows
     .filter((x) => quoteInScope(x, me)) // 商机详情的报价记录也不能越界看到不属于自己的单
     .sort((a, b) => String(b.createTime).localeCompare(String(a.createTime))
       || String(b.quoteNo).localeCompare(String(a.quoteNo)))
-  return { code: 200, msg: '操作成功', rows: rows.map(clone) }
+  return {
+    code: 200,
+    msg: '操作成功',
+    rows: rows.map(clone),
+    ...(rows.length ? {} : { emptyReason: allRows.length ? 'OUT_OF_SCOPE' : 'NO_DATA' }),
+  }
 }
 
 /* 供页面渲染按钮用：某状态下能做什么（前端不许自己再写一份流转表） */
@@ -1037,6 +1242,43 @@ const normalizeEffectiveAt = (v) => {
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return `${s} 00:00:00`
   if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) return s
   return null
+}
+
+/** 市场价版本列表：配置页按型号展示，报价引擎仍统一从同一张价目表取价。 */
+export function listPriceVersions(modelId) {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看整机市场价')
+  const rows = QUOTE_PRICE_LIST
+    .filter((r) => modelId === undefined || modelId === null || modelId === '' || Number(r.model_id) === Number(modelId))
+    .slice().sort(byEffectiveDesc)
+  return { code: 200, msg: '操作成功', rows: rows.map(clone) }
+}
+
+/** 按旧报价原型的交互新增市场价版本（不设置“停用”按钮，旧版本留作历史）。 */
+export function savePriceVersion(p) {
+  const d = clone(p || {})
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.config')) return denyCap(me, 'quote.config', '维护整机市场价')
+  const modelId = Number(pick(d, 'modelId', 'model_id'))
+  const model = QUOTE_MODELS.find((m) => Number(m.id) === modelId)
+  if (!model) return invalid(`型号不存在：modelId=${JSON.stringify(pick(d, 'modelId', 'model_id'))}`)
+  const marketPriceFen = Number(pick(d, 'marketPriceFen', 'market_price_fen'))
+  if (!Number.isSafeInteger(marketPriceFen) || marketPriceFen <= 0) return invalid('整机市场价必须大于 0 元')
+  const effectiveAt = normalizeEffectiveAt(pick(d, 'effectiveAt', 'effective_at'))
+  if (!effectiveAt) return invalid("生效时点格式应为 'YYYY-MM-DD' 或 'YYYY-MM-DD HH:MM:SS'")
+  const history = QUOTE_PRICE_LIST.filter((r) => Number(r.model_id) === modelId).slice().sort(byEffectiveDesc)
+  const latest = history[0] || null
+  if (latest && effectiveAt < String(latest.effective_at)) return invalid(`生效时点不能早于上一价格版本（${latest.effective_at}）`)
+  if (history.some((r) => String(r.effective_at) === effectiveAt)) {
+    return fail(new AppError('Q-2002', `该型号在 ${effectiveAt} 已有市场价版本`))
+  }
+  const row = {
+    id: QUOTE_PRICE_LIST.reduce((n, r) => Math.max(n, Number(r.id) || 0), 0) + 1,
+    model_id: modelId, model_code: model.model_code, market_price_fen: marketPriceFen,
+    effective_at: effectiveAt, status: 'ACTIVE', created_by: me.name, created_at: now(),
+  }
+  QUOTE_PRICE_LIST.push(row)
+  return { code: 200, msg: `已新增价格版本：${model.model_code}（${effectiveAt}）`, data: clone(row) }
 }
 
 function rateRowsOfCell({ modelId, ageBand, levelCode }) {
@@ -1152,7 +1394,7 @@ export function saveRateCell(p) {
 
   // ⑤ 同一格同一时点只允许一条（唯一索引同源）
   if (history.some((r) => String(r.effective_at) === eff)) {
-    return fail(new AppError('Q-2002', `该格在 ${eff} 已有一条费率；要改价请换一个生效时点，要停用请走 retireRateCell`))
+    return fail(new AppError('Q-2002', `该格在 ${eff} 已有一条费率；请换一个生效时点`))
   }
 
   // ⑥ 落库：追加，version_no 递增，记操作人
@@ -1180,39 +1422,6 @@ export function saveRateCell(p) {
     code: 200,
     msg: `已追加费率版本 v${versionNo}（${eff} 起生效）`,
     data: { ...clone(row), rateText: rateTextOf({ lineType: 'MAINT_SERVICE' }, { rateRow: row }) },
-  }
-}
-
-/** 停用某格当前生效的费率（不删行：历史单的 priceSourceRefId 还指着它） */
-export function retireRateCell(p) {
-  const d = clone(p || {})
-  const me = operatorNow()
-  if (!canCap(me.role, 'quote.config')) return denyCap(me, 'quote.config', '维护费率矩阵')
-  const modelId = d.modelId === undefined || d.modelId === null || d.modelId === '' ? 0 : Number(d.modelId)
-  const ageBand = String(pick(d, 'ageBand', 'age_band') || '').trim()
-  const levelCode = String(pick(d, 'levelCode', 'level_code') || '').trim()
-  const reason = String(pick(d, 'reason') || '').trim()
-  if (reason.length < 2) return invalid(`停用必须填写原因（至少 2 个字），收到 ${JSON.stringify(reason)}`)
-
-  /* 停用 = **停这一格**，不是停「某一版」。
-     只停最新一版会静默回落到上一版：实测 v2(2.5%) 停用后取价回落到 v1(1.5%)，
-     而提示写着「此后该档位报价将报 Q-1001」—— 说的和做的不一致，且客户会拿到一个没人决定过的价。
-     所以这里把所有 ACTIVE 版本一起停掉；每行都留单人/时间/原因，历史照样可查。 */
-  const actives = rateRowsOfCell({ modelId, ageBand, levelCode }).filter((r) => r.status === 'ACTIVE')
-  if (!actives.length) {
-    return fail(new AppError('Q-1001', `该格没有 ACTIVE 费率可停用（model_id=${modelId} age_band=${ageBand} level=${levelCode}）`))
-  }
-  const stamp = now()
-  actives.forEach((r) => {
-    r.status = 'RETIRED'
-    r.retired_by = me.name
-    r.retired_at = stamp
-    r.retire_reason = reason
-  })
-  return {
-    code: 200,
-    msg: `已停用该格全部 ${actives.length} 个生效版本（最近一版 ${actives[0].effective_at} 起）；此后该档位报价将报 Q-1001，不会兜底`,
-    data: clone(actives[0]),
   }
 }
 
@@ -1245,6 +1454,10 @@ export function saveRepairCode(p) {
   }
   const eff = normalizeEffectiveAt(pick(d, 'effectiveAt', 'effective_at'))
   if (!eff) return invalid(`effectiveAt 格式应为 'YYYY-MM-DD' 或 'YYYY-MM-DD HH:MM:SS'`)
+  const scope = String(d.scope || 'ALL') === 'MODEL' ? 'MODEL' : 'ALL'
+  const modelCode = String(d.modelCode || d.model_code || '').trim().toUpperCase()
+  const scopedModel = scope === 'MODEL' ? QUOTE_MODELS.find((m) => m.model_code === modelCode) : null
+  if (scope === 'MODEL' && !scopedModel) return invalid(`型号专用维修代码必须选择有效型号：${modelCode || '未选择'}`)
 
   const history = QUOTE_REPAIR_CODES.filter((r) => r.repair_code === repairCode)
     .slice()
@@ -1262,11 +1475,13 @@ export function saveRepairCode(p) {
     id,
     repair_code: repairCode,
     // 系列段沿用代码里的第二段（历史号遗留，只作展示，不参与匹配）
-    series_code: (latest && latest.series_code) || repairCode.split('-')[1] || '',
-    subsystem_code: (latest && latest.subsystem_code) || repairCode.split('-')[2] || '',
+    series_code: String(d.seriesCode || d.series_code || (latest && latest.series_code) || repairCode.split('-')[1] || ''),
+    subsystem_code: String(d.subsystemCode || d.subsystem_code || (latest && latest.subsystem_code) || repairCode.split('-')[2] || ''),
+    scope,
+    model_code: scope === 'MODEL' ? modelCode : '',
     fault_symptom: faultSymptom,
-    work_days_min: latest ? latest.work_days_min : null,
-    work_days_max: latest ? latest.work_days_max : null,
+    work_days_min: d.workDaysMin === undefined ? (latest ? latest.work_days_min : null) : (Number(d.workDaysMin) || null),
+    work_days_max: d.workDaysMax === undefined ? (latest ? latest.work_days_max : null) : (Number(d.workDaysMax) || null),
     std_price_fen: stdPriceFen,
     effective_at: eff,
     status: 'ENABLED',

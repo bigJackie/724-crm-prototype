@@ -97,7 +97,7 @@
           <!-- 阶段已到「报价」却一张单都没有 —— 流程断在这里，明说比让人自己发现强。
                查询失败时不弹这条：那时不是「没有报价单」，而是「不知道有没有」。 -->
           <el-alert
-            v-if="opp.stage === 'QUOTE' && !quotes.length && !quotesError"
+            v-if="opp.stage === 'QUOTE' && quotesEmptyReason === 'NO_DATA' && !quotesError"
             class="mb12"
             type="warning"
             :closable="false"
@@ -142,7 +142,7 @@
             </el-table-column>
             <template #empty>
               <div v-if="!quotesLoading" class="quote-empty">
-                {{ quotesError || '该商机还没有报价单，点右上「发起报价」创建。' }}
+                {{ quotesError || (quotesEmptyReason === 'OUT_OF_SCOPE' ? '该商机有关联报价单，但当前身份无权查看。' : '该商机还没有报价单，点右上「发起报价」创建。') }}
               </div>
             </template>
           </el-table>
@@ -300,6 +300,7 @@ const follows = ref([])
 const quotes = ref([])
 const quotesLoading = ref(false)
 const quotesError = ref('')
+const quotesEmptyReason = ref('NO_DATA')
 /* 报价的类型/状态中文名来自字典接口，不写死在前端；caliber 是金额口径（含税/默认税率） */
 const quoteEnums = ref({ quoteTypes: [], statuses: [], caliber: null })
 
@@ -346,6 +347,7 @@ function loadQuotes() {
   if (!opp.value || !can('quote.view')) return
   quotesLoading.value = true
   quotesError.value = ''
+  quotesEmptyReason.value = 'NO_DATA'
   const r = Mock.listQuotesByOpportunity(opp.value.oppId)
   quotesLoading.value = false
   if (r.code !== 200) {
@@ -354,6 +356,7 @@ function loadQuotes() {
     return ElMessage.error(r.msg)
   }
   quotes.value = r.rows || []
+  quotesEmptyReason.value = r.emptyReason || ''
 }
 
 function goNewQuote() {

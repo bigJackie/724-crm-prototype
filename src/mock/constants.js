@@ -221,9 +221,9 @@ export const FOLLOW_RESULT = [
  * 避免「档案页填一个、跟进填一个」两份结论互相打架。
  *   null = 不改变当前判断（无人接听/其他属于无信息量的结果，不能把已确认的结论冲掉）
  *
- * ★ 单向锁定（见 api.applyFollowFlag）：当前已是 1（有效商机）时，任何结果都不再回退 ——
- *   「曾经是有效商机」是报表口径依赖的痕迹，不能被一次「无意向」抹掉。
+ * 「有意向」「已报价」「已签约意向」均视为有效商机，历史跟进保留判定依据。
  */
+export const VALID_OPPORTUNITY_RESULTS = ['有意向', '已报价', '已签约意向']
 export const FOLLOW_RESULT_FLAG = {
   有效沟通: 2,
   稍后联系: 2,

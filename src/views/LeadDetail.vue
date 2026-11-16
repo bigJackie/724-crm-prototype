@@ -119,14 +119,13 @@
               :key="f.log_id"
               :timestamp="f.followTime"
               placement="top"
-              :type="Number(f.opportunity_judge) === 1 ? 'success' : 'primary'"
+              :type="isValidResult(f.followResult) ? 'success' : 'primary'"
             >
               <div class="tl">
                 <div class="tl__head">
                   <b>{{ f.operatorName }}</b>
                   <el-tag size="small" effect="plain">{{ f.followMode }}</el-tag>
-                  <el-tag size="small" :type="f.followResult === '有意向' ? 'success' : 'info'" effect="plain">{{ f.followResult }}</el-tag>
-                  <el-tag v-if="f.opportunity_judge" size="small" type="warning" effect="plain">{{ oppJudgeName(f.opportunity_judge) }}</el-tag>
+                  <el-tag size="small" :type="isValidResult(f.followResult) ? 'success' : 'info'" effect="plain">{{ f.followResult }}</el-tag>
                   <span v-if="f.durationMinutes" class="muted">{{ f.durationMinutes }} 分钟</span>
                 </div>
                 <div class="tl__body">{{ f.content }}</div>
@@ -198,7 +197,7 @@
             <el-button class="mt8" size="small" @click="goOpp">查看商机</el-button>
           </template>
           <el-empty v-else description="未转商机" :image-size="60">
-            <div class="muted">跟进结果记为「有意向 / 已报价 / 已签约意向」会自动标记为有效商机，之后可转商机</div>
+            <div class="muted">跟进结果选「有意向」「已报价」或「已签约意向」，会自动标记为有效商机，之后可转商机</div>
           </el-empty>
         </el-card>
 
@@ -550,6 +549,7 @@ import Mock from '@/mock'
 import { canCap, canEditLead } from '@/permissions'
 import SourceCascader from './components/SourceCascader.vue'
 import LeadNameCell from './components/LeadNameCell.vue'
+import { VALID_OPPORTUNITY_RESULTS } from '@/mock/constants.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -564,7 +564,7 @@ const opportunity = ref(null)
 const client = ref(null)
 const me = ref({})
 
-const salesStaff = computed(() => (enums.value.staff || []).filter((s) => s.role === 'SALES' || s.role === 'SALES_DIRECTOR'))
+const salesStaff = computed(() => (enums.value.staff || []).filter((s) => ['SALES', 'SALES_DIRECTOR', 'ASSISTANT'].includes(s.role)))
 const bizStaff = computed(() => (enums.value.staff || []).filter((s) => s.role === 'BIZ_MANAGER' || s.role === 'SALES_DIRECTOR'))
 const assistants = computed(() => (enums.value.staff || []).filter((s) => s.role === 'ASSISTANT'))
 const openOpps = ref([])
@@ -594,6 +594,7 @@ const focusCredit = ref(false)
 
 /** 市场身份只看最新一条；其他角色看全部 */
 const shownFollows = computed(() => (isMarketRole.value ? follows.value.slice(0, 1) : follows.value))
+const isValidResult = (value) => VALID_OPPORTUNITY_RESULTS.includes(value)
 
 function statusName(s) {
   const hit = (enums.value.leadStatus || []).find((x) => x.value === s)
@@ -635,7 +636,7 @@ const NEXT_HINT = {
   INCOMPLETE: '缺必填项，点「编辑资料」补齐后自动提交，进入待分配',
   PENDING_ASSIGN: '待销售负责人按区域 / 行业派给销售',
   PENDING_ACCEPT: '已派出，待销售接收后开始跟进',
-  FOLLOWING: '记录跟进；跟进结果记为「有意向 / 已报价 / 已签约意向」后自动成为有效商机，可转商机',
+  FOLLOWING: '记录跟进；结果选「有意向」「已报价」或「已签约意向」后自动成为有效商机，可转商机',
   ON_HOLD: '暂缓中，到期或客户恢复后重启跟进',
   CONVERTED: '已转商机，在商机里推进阶段',
   COMPLETED: '商机赢单，可转正式客户',
@@ -725,8 +726,7 @@ const dlg = reactive({
   follow: {},
 })
 
-/* 写跟进不再采集「商机判断」：商机与否由转化动作决定，跟进只记录沟通事实。
-   历史跟进里的商机判断标签仍在时间线上展示（oppJudgeName），不动已有数据。 */
+/* 三种有效跟进结果自动形成有效商机，不再单独采集商机判断。 */
 function emptyFollow() {
   const d = new Date()
   const p = (n) => String(n).padStart(2, '0')

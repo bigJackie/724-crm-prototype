@@ -70,6 +70,14 @@
             </el-form-item>
           </el-col>
 
+          <el-col :xs="24" :sm="12" :md="6">
+            <el-form-item label="服务主体" prop="companyId">
+              <el-select v-model="form.companyId" :disabled="ro" style="width:100%" placeholder="选择报价抬头">
+                <el-option v-for="c in companyOptions" :key="c.id" :label="c.name_cn" :value="c.id" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+
           <el-col :xs="24" :sm="12" :md="10">
             <el-form-item label="客户档案">
               <el-select
@@ -173,7 +181,12 @@
       <template #header>
         <div class="card-head">
           <span class="card-head__title">明细</span>
-          <span class="muted">{{ form.lines.length }} 行 · 金额由取价引擎回填，不可手改</span>
+          <div class="head-tools">
+            <span class="muted">{{ form.lines.length }} 行 · 金额由取价引擎回填，不可手改</span>
+            <span class="muted">整单系数</span>
+            <el-input-number v-model="batchCoef" :min="10" :max="200" :step="5" :controls="false" :disabled="ro || !can('quote.price')" size="small" />
+            <el-button size="small" :disabled="ro || !can('quote.price')" @click="applyBatchCoef">应用到所有行</el-button>
+          </div>
         </div>
       </template>
 
@@ -282,7 +295,7 @@
             <template #default="{ row }">
               <el-select v-model="row.repairCode" :disabled="ro" filterable placeholder="选择维修代码" size="small">
                 <el-option
-                  v-for="c in enums.repairCodes"
+                  v-for="c in repairCodesFor(row)"
                   :key="c.repairCode"
                   :label="`${c.repairCode} · ${c.faultSymptom}`"
                   :value="c.repairCode"
@@ -319,14 +332,28 @@
             <el-input-number
               v-model="row.coefficient"
               :disabled="ro || !can('quote.price')"
-              :min="50"
-              :max="100"
+                :min="10"
+                :max="200"
               :step="1"
               :precision="0"
               size="small"
               controls-position="right"
               style="width: 100%"
             />
+            <el-popover v-if="!ro && can('quote.price')" placement="top" trigger="click" :width="250">
+              <template #reference><el-button link type="primary" size="small">快捷系数</el-button></template>
+              <div class="coef-shortcuts">
+                <el-button size="small" @click="row.coefficient = defaultCoefficient">{{ defaultCoefficient }}%</el-button>
+                <el-button v-for="tier in markupTiers" :key="tier" size="small" @click="row.coefficient = tier">+{{ tier - 100 }}%</el-button>
+                <el-button v-for="value in [90,85,70]" :key="value" size="small" @click="row.coefficient = value">{{ value }}%</el-button>
+              </div>
+            </el-popover>
+          </template>
+        </el-table-column>
+        <el-table-column label="议价理由" min-width="170">
+          <template #default="{ row }">
+            <el-input v-if="Number(row.coefficient) < 100" v-model="row.discountReason" :disabled="ro" size="small" maxlength="200" placeholder="折扣低于 100% 必填" />
+            <span v-else class="muted">可选</span>
           </template>
         </el-table-column>
         <el-table-column label="行金额" width="112" align="right">
@@ -449,10 +476,11 @@ const can = (cap) => canCap(meRole, cap)
 
 const isNew = computed(() => String(route.params.id || '') === 'new')
 
-const enums = ref({ quoteTypes: [], lineTypes: [], levels: [], lineTypeLevels: null, quoteTypeLineTypes: null, models: [], repairCodes: [], statuses: [], rateAxis: null, caliber: null })
+const enums = ref({ quoteTypes: [], lineTypes: [], levels: [], lineTypeLevels: null, quoteTypeLineTypes: null, models: [], repairCodes: [], statuses: [], rateAxis: null, caliber: null, policy: null })
 const form = reactive({
   quoteNo: '',
   quoteType: 'MAINT',
+  companyId: '',
   customerCode: '',
   customerName: '',
   opportunityId: null,
@@ -466,6 +494,10 @@ const form = reactive({
   lines: [],
 })
 const status = ref('DRAFT')
+const defaultCoefficient = computed(() => Number(enums.value.caliber?.defaultCoefficient || 100))
+const companyOptions = computed(() => (enums.value.companies?.list || []).filter((x) => x.enabled !== false))
+const markupTiers = computed(() => (enums.value.policy?.markup_tiers || []).filter((x) => Number(x) > 100).map(Number))
+const batchCoef = ref(100)
 const rowVersion = ref(null)
 const formRef = ref(null)
 const saving = ref(false)
@@ -581,6 +613,10 @@ function levelsFor(lineType) {
   return (enums.value.levels || []).filter((l) => l.code !== 'SPARE')
 }
 
+function repairCodesFor(row) {
+  return (enums.value.repairCodes || []).filter((code) => code.scope !== 'MODEL' || code.modelCode === row.modelCode)
+}
+
 /* 取价引擎回的 ageBand 是 AGE_1_3 这种 code，中文名从字典 rateAxis.ageBands 取 ——
    在页面里写一张 code→「1–3 年」的表就是第二份字典，加区间时会漏 */
 const ageBandLabel = (code) => {
@@ -630,13 +666,21 @@ function newLine() {
     levelCode: repair ? '' : 'STANDARD',
     repairCode: '',
     quantity: 1,
-    coefficient: 100,
+    coefficient: defaultCoefficient.value,
+    discountReason: '',
     remark: '',
   }
 }
 
 function addLine() {
   form.lines.push(newLine())
+}
+
+function applyBatchCoef() {
+  const value = Number(batchCoef.value)
+  if (!Number.isFinite(value) || value < 10 || value > 200) return ElMessage.error('系数须在 10%–200% 之间')
+  form.lines.forEach((line) => { line.coefficient = value })
+  ElMessage.success(`已将整单系数填充为 ${value}%`)
 }
 
 function removeLine(index) {
@@ -656,6 +700,7 @@ const toPayloadLine = (row) => {
     lineType: row.lineType || defaultLineType(),
     quantity: row.quantity,
     coefficient: row.coefficient,
+    discountReason: row.discountReason || '',
     remark: row.remark,
   }
   if (form.quoteType === 'REPAIR') return { ...base, repairCode: row.repairCode }
@@ -718,7 +763,7 @@ function runPrice() {
 /* 明细结构变化（增删行）要立刻重算；字段变化走 debounce */
 watch(() => form.lines.length, () => schedulePrice())
 watch(
-  () => form.lines.map((l) => [l.lineType, l.modelCode, l.serviceYears, l.levelCode, l.repairCode, l.quantity, l.coefficient].join('|')).join('~'),
+  () => form.lines.map((l) => [l.lineType, l.modelCode, l.serviceYears, l.levelCode, l.repairCode, l.quantity, l.coefficient, l.discountReason].join('|')).join('~'),
   () => schedulePrice()
 )
 watch(() => form.taxRateBp, () => schedulePrice())
@@ -808,7 +853,9 @@ function loadEnums() {
     statuses: d.statuses || [],
     rateAxis: d.rateAxis || null,
     caliber: d.caliber || null,
+    companies: d.companies || { list: [], defaultId: '' },
   }
+  if (!form.companyId) form.companyId = d.companies?.defaultId || ''
   /* 税率默认值只能来自后端 caliber，页面写死 600 就是第二个事实来源 */
   form.taxRateBp = Number((d.caliber && d.caliber.defaultTaxRateBp) || 600)
 }
@@ -829,9 +876,23 @@ function loadQuote(quoteNo) {
   runPrice()
 }
 
+function showQuoteMutationError(result) {
+  if (result.bizCode === 'Q-4002' || result.bizCode === 'Q-4003') {
+    form.customerCode = ''
+    custOptions.value = []
+    return ElMessage.warning(`${result.msg}；请重新选择有效客户，客户名称快照已保留。`)
+  }
+  if (result.bizCode === 'Q-4004' || result.bizCode === 'Q-4005') {
+    if (form.quoteNo) loadQuote(form.quoteNo)
+    return ElMessage.warning(`${result.msg}；已刷新报价单状态。`)
+  }
+  return ElMessage.error(result.msg)
+}
+
 function fillForm(q) {
   form.quoteNo = q.quoteNo
   form.quoteType = q.quoteType
+  form.companyId = q.companyId || q.companySnapshot?.id || enums.value.companies?.defaultId || ''
   settledType.value = q.quoteType
   form.customerCode = q.customerCode || ''
   form.customerName = q.customerName || ''
@@ -854,6 +915,7 @@ function fillForm(q) {
     repairCode: l.repairCode || '',
     quantity: l.quantity,
     coefficient: Number(l.coefficient || 100),
+    discountReason: l.discountReason || '',
     remark: l.remark || '',
   }))
   /* 老单据的客户若不在当前选项里，补一条占位选项，否则下拉显示成空编码 */
@@ -909,6 +971,7 @@ function applyQueryPrefill() {
 function buildPayload() {
   const payload = {
     quoteType: form.quoteType,
+    companyId: form.companyId,
     taxRateBp: form.taxRateBp,
     validFrom: form.validFrom,
     validTo: form.validTo,
@@ -944,7 +1007,7 @@ async function doSaveDraft() {
   saving.value = true
   const r = Mock.saveQuote(buildPayload())
   saving.value = false
-  if (r.code !== 200) return ElMessage.error(r.msg)
+  if (r.code !== 200) return showQuoteMutationError(r)
   ElMessage.success(r.msg)
   if (isNew.value) {
     /* 新建成功后切到该单的编辑地址：不切的话再点一次保存会又建一张新单。
@@ -973,12 +1036,12 @@ async function doIssue() {
   const saved = Mock.saveQuote(buildPayload())
   if (saved.code !== 200) {
     issuing.value = false
-    return ElMessage.error(saved.msg)
+    return showQuoteMutationError(saved)
   }
   const r = Mock.issueQuote(saved.data.quoteNo)
   if (r.code !== 200) {
     issuing.value = false
-    return ElMessage.error(r.msg)
+    return showQuoteMutationError(r)
   }
   ElMessage.success(r.msg)
   if (isNew.value) {
@@ -998,7 +1061,7 @@ function doDelete() {
   )
     .then(() => {
       const r = Mock.deleteQuote(form.quoteNo)
-      if (r.code !== 200) return ElMessage.error(r.msg)
+      if (r.code !== 200) return showQuoteMutationError(r)
       ElMessage.success(r.msg)
       router.push('/opportunity?tab=quotes')
     })
@@ -1158,4 +1221,7 @@ onMounted(() => {
 .actions__gap {
   flex: 1;
 }
+.head-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.head-tools :deep(.el-input-number) { width: 82px; }
+.coef-shortcuts { display: flex; flex-wrap: wrap; gap: 6px; }
 </style>

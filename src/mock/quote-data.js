@@ -79,8 +79,8 @@ export const QUOTE_LINE_TYPE_LEVELS = Object.freeze({
 
 /** 年限区间：code 与 pricing.AGE_BANDS 同源；label 是给人看的 */
 export const QUOTE_AGE_BANDS = [
-  { code: 'AGE_1_3', label: '1–3 年' },
-  { code: 'AGE_4_5', label: '4–5 年' },
+  { code: 'AGE_1_3', label: '1–3 年', min: 1, max: 3 },
+  { code: 'AGE_4_5', label: '4–5 年', min: 4, max: 5 },
 ]
 
 /** 费率矩阵的两条轴（显式清单：矩阵按清单铺格子，不从矩阵反推，否则新增区间会看不见） */
@@ -97,6 +97,16 @@ export const QUOTE_VALID_DAYS = 30
 
 /** 默认折扣系数（百分数）：原型 q_discount_policy.default_coef = 100 */
 export const QUOTE_DEFAULT_COEF = 100
+export const QUOTE_POLICY = { default_coef: 100, markup_tiers: [110, 115, 120] }
+
+/* 原报价系统的服务主体配置；报价发出时会把所选主体冻结到单据快照。 */
+export const QUOTE_COMPANIES = {
+  defaultId: 'BJ',
+  list: [
+    { id: 'BJ', name_cn: '北京柒贰肆安芯技术服务有限公司', name_en: 'Beijing 724 Anxin Technology Service Co., Ltd.', address: '北京市昌平区天通苑三号院 2 号楼 38A', phone: '400-898-9178', enabled: true },
+    { id: 'SZ', name_cn: '深圳市安芯技术服务有限公司', name_en: 'Shenzhen Anxin Technology Service Co., Ltd.', address: '深圳市龙华区福城街道福花路9号富城科创大厦701', phone: '400-898-9178', enabled: true },
+  ],
+}
 
 /* ============================================================
  * 二、取价配置种子
@@ -195,6 +205,7 @@ export const QUOTE_REPAIR_CODES = [
 export function quotePriceDb() {
   return {
     models: QUOTE_MODELS,
+    ageBands: QUOTE_AGE_BANDS,
     priceList: QUOTE_PRICE_LIST,
     rateMatrix: QUOTE_RATE_MATRIX,
     repairCodes: QUOTE_REPAIR_CODES,
@@ -211,6 +222,32 @@ export function quotePriceDb() {
  * 删单/改单时两个集合的一致性就得自己保证 —— 内嵌没有这个问题。
  * ============================================================ */
 export const quotes = []
+
+// Migrated verbatim from quote-app/db/seed.sql; source marks this content illustrative.
+export const QUOTE_SERVICE_CONTENT = [
+  { levelCode:'STANDARD', items:[
+    { serviceItem:'硬件排障及技术支持', category:'远程技术服务', timeliness:'7×24 小时电话响应，72 小时内定位故障', content:'远程诊断系统/机头/GPU 硬件故障；排查性能与稳定性问题；提供方案与技术指导' },
+    { serviceItem:'服务器故障处理及维修', category:'硬件维修服务', timeliness:'14 天内完成维修与检测，修复后 24 小时内出报告', content:'记录全流程日志；更换同规格同性能兼容配件；出具设备可用性报告' },
+    { serviceItem:'预防性维护', category:'巡检运维服务', timeliness:'每季度 1 次定期巡检', content:'健康状态全面检查；季度运行报告；统计集群状态/故障率/修复率' },
+  ]},
+  { levelCode:'PRO', items:[
+    { serviceItem:'硬件排障及技术支持', category:'现场技术服务', timeliness:'7×24 响应，工程师 4 小时内到达现场', content:'现场排查系统/机头/GPU 性能与稳定性问题，提供解决方案' },
+    { serviceItem:'服务器故障处理', category:'故障处理服务', timeliness:'24 小时内定位，72 小时内完成更换', content:'机头/模组部件更换保障整机可用；故障处理日志 + 修复后 24 小时内完整分析报告；配件同规格同性能' },
+    { serviceItem:'硬件维修服务', category:'维修检测服务', timeliness:'14 天内完成故障配件维修与检测，出具可用性报告', content:'故障配件维修与检测，修复后出具设备可用性报告' },
+    { serviceItem:'备品备件服务', category:'备件保障服务', timeliness:'现场备品备件', content:'提供 CPU/内存/硬盘/电源/主板/GPU 等备件，与现场设备 100% 兼容' },
+  ]},
+  { levelCode:'MAX', items:[
+    { serviceItem:'硬件排障及技术支持', category:'现场技术服务', timeliness:'7×24 响应，驻场工程师 1 小时内到达', content:'现场排查系统/机头/GPU 性能与稳定性问题，提供解决方案' },
+    { serviceItem:'服务器故障处理', category:'故障处理服务', timeliness:'24 小时内定位，48 小时内完成更换', content:'机头/模组部件更换；故障处理日志 + 修复后 24 小时内完整分析报告' },
+  ]},
+]
+export const QUOTE_INSPECTION_STANDARD = [
+  { checkType:'外观检查', partName:'HGX 底板', criteria:'结构完整，无磕碰/变形/断裂；PCB 面无烧毁、电容鼓包、焊盘脱落、飞线补焊等维修痕迹；Switch 单元、CPU 主板无物理损坏及维修痕迹；部件齐全，风扇/电源/背板/板卡在位且工作正常' },
+  { checkType:'外观检查', partName:'GPU 模组', criteria:'结构完整，无磕碰/变形/断裂，无私自维修改装痕迹；PCB 面无元器件烧毁、电容鼓包、焊盘脱落、飞线补焊等维修痕迹' },
+  { checkType:'系统检查', partName:'HGX 底板', criteria:'系统可正常识别底板上所有 GPU 设备，无私自维修改装痕迹；D2H 数值在合理范围，无链路异常或数值低于合理范围' },
+  { checkType:'系统检查', partName:'HGX 底板', criteria:'nvidia-smi 输出的 GPU 型号、数量、显存等信息与设备实际配置完全一致' },
+]
+export const QUOTE_OPERATION_LOGS = []
 
 /* 已知缺口（不编，记录在此）：
  *   q_repair_code.part_name NOT NULL —— 原型没这个字段，本种子未填，取价不读它。

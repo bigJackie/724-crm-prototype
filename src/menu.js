@@ -90,6 +90,8 @@ export const MODULES = [
          改价是「追加版本」，停用不删行，这两条语义都写在页面里。 */
       { key: 'rate', label: '维保费率矩阵', view: 'QuoteRateMatrix' },
       { key: 'repair', label: '维修报价代码', view: 'QuoteRepairCode' },
+      { key: 'settings', label: '设置', view: 'QuoteSettings' },
+      { key: 'policy', label: '倍率与折扣策略', view: 'QuotePolicy' },
     ],
   },
   {
@@ -97,12 +99,13 @@ export const MODULES = [
     group: 'analysis',
     title: '报表分析',
     icon: 'DataLine',
-    desc: '总览、渠道、跟进、漏斗四张表，支撑市场投入决策',
+    desc: '线索、渠道、跟进、漏斗与商机统计',
     tabs: [
       { key: 'overview', label: '市场线索总览', view: 'Dashboard' },
       { key: 'channel', label: '渠道贡献', view: 'ReportChannel' },
       { key: 'follow', label: '销售跟进分析', view: 'ReportFollow' },
       { key: 'funnel', label: '转化漏斗', view: 'ReportFunnel' },
+      { key: 'opportunity', label: '商机分析', view: 'ReportOpportunity' },
     ],
   },
   {

@@ -6,12 +6,15 @@ import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 
 import App from './App.vue'
 import router from './router'
-import Mock from './mock'
+import Mock, { initializeOnlineStore } from './mock'
 
 /* 原型专用：#/workbench?as=1005 直接以该身份打开。
    用途是按角色演示与验收 —— 身份切换器本身对所有人生效，这里只是换成链接形式，
    不新增任何权限暴露；真正的权限判断仍在 permissions.js 与 mock 层。 */
 const asUser = (location.hash.match(/[?&]as=(\d+)/) || [])[1]
+initializeOnlineStore()
+  .then(() => window.dispatchEvent(new Event('crm-remote-change')))
+  .catch((error) => console.warn('[crm/remote] local demo data remains available:', error))
 if (asUser) Mock.saveRole(Number(asUser))
 import './styles/theme.css'
 

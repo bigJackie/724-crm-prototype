@@ -1,580 +1,348 @@
 <template>
-  <div>
-    <!-- 只读提示：销售能看不能改（按钮直接不渲染，不置灰） -->
-    <el-alert
-      v-if="!canConfig"
-      class="mb12"
-      type="info"
-      :closable="false"
-      show-icon
-      title="只读：当前角色没有「维护费率矩阵」权限。报价前可在这里确认当前生效费率，改价请联系销售负责人或系统管理员。"
-    />
+  <div class="rate-page">
+    <div class="page-head">
+      <div>
+        <h2>配置中心 · 维保费率矩阵</h2>
+        <p>按型号维护费率，改完即刻生效</p>
+      </div>
+      <div class="page-head__actions">
+        <el-button @click="showLog = !showLog">{{ showLog ? '隐藏变更留痕' : '变更留痕' }}</el-button>
+        <el-button @click="exportCurrent">导出当前值</el-button>
+        <el-button :disabled="!canConfig" @click="restoreDefaults">恢复默认配置</el-button>
+        <el-button :disabled="!canConfig" @click="openImport">导入（预检 → 试运行）</el-button>
+      </div>
+    </div>
 
-    <el-alert
-      class="mb12"
-      type="warning"
-      :closable="false"
-      show-icon
-      title="修改费率只影响此后新建或重新保存的报价单，已发出的单据金额不变。"
-      description="每次改价都是追加一个新版本，旧版本保留；停用的版本也不删除，因为已发出的单据还引用着它。"
-      data-guide="rate-caliber"
-    />
+    <el-alert v-if="!canConfig" class="mb12" type="info" :closable="false" show-icon
+      title="当前角色只读：查看费率与市场价可以，修改请切换销售负责人或系统管理员。" />
 
-    <!-- 当前口径 -->
-    <el-card shadow="never" class="mb12">
-      <div class="head">
-        <div class="head__left">
-          <span class="card-head__title">维保费率矩阵</span>
-          <span class="muted">行 = 使用年限区间，列 = 服务档位；单价 = 整机价 × 费率 × 年限 × 数量</span>
-        </div>
-        <div class="head__right muted">
-          取价基准时点 {{ asof || '—' }}
-          <el-button class="ml8" size="small" :icon="Refresh" @click="load">刷新</el-button>
-        </div>
+    <el-card shadow="never" class="price-card mb12">
+      <div class="filterbar">
+        <span class="muted">型号</span>
+        <el-select v-model="modelId" filterable style="width:250px" aria-label="选择型号" @change="loadPrices">
+          <el-option v-for="m in models" :key="m.id" :label="`${m.model_code} · ${m.model_name}${m.status === 'DISABLED' ? '（停用）' : ''}`" :value="m.id" />
+        </el-select>
+        <el-tag :type="selectedModel?.status === 'ENABLED' ? 'success' : 'info'" effect="plain">
+          {{ selectedModel?.status === 'ENABLED' ? '启用中' : '已停用（新报价不可选）' }}
+        </el-tag>
+        <el-tag type="info" effect="plain">系列 {{ selectedModel?.series_family || '—' }}</el-tag>
+        <span class="right muted">取价时点 <b>{{ asof || '—' }}</b> · 金额单位：人民币元</span>
+      </div>
+
+      <div class="price-grid">
+        <section class="price-pane">
+          <div class="pane-title"><b>当前生效整机市场价</b><span>改价按版本记录 · 同一天可以多条</span></div>
+          <div v-if="currentPrice" class="price-values">
+            <div><small>万元（录入用）</small><strong>{{ wan(currentPrice.market_price_fen) }} <em>万元</em></strong></div>
+            <div><small>元（计算用）</small><b>{{ fenToYuanText(currentPrice.market_price_fen) }}</b></div>
+            <div><small>生效时间</small><span>{{ currentPrice.effective_at }}</span></div>
+          </div>
+          <div v-else class="empty-note">这个型号还没有市场价：先新增一个价格版本，矩阵里的费率才有基数可乘。</div>
+        </section>
+
+        <section class="price-pane">
+          <div class="pane-title"><b>价格版本（同一天可以多条）</b><span>{{ priceVersions.length }} 条 · 旧版本保留</span></div>
+          <div class="price-history">
+            <div v-for="p in priceVersions" :key="p.id" class="price-history__row">
+              <time>{{ p.effective_at }}</time>
+              <span>{{ wan(p.market_price_fen) }} 万元 <i>/ {{ fenToYuanText(p.market_price_fen) }}</i></span>
+              <el-tag v-if="p.id === currentPrice?.id" size="small" type="success" effect="plain">当前命中</el-tag>
+              <el-tag v-else-if="p.effective_at > asof" size="small" type="warning" effect="plain">待生效</el-tag>
+              <el-tag v-else size="small" type="info" effect="plain">历史版本</el-tag>
+            </div>
+            <div v-if="!priceVersions.length" class="empty-note">暂无价格版本</div>
+          </div>
+          <div class="price-add">
+            <el-input-number v-model="newPriceWan" :min="1" :step="10" :controls="false" :disabled="!canConfig" aria-label="新整机市场价（万元）" />
+            <span>万元</span>
+            <el-date-picker v-model="newPriceAt" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" format="YYYY-MM-DD HH:mm"
+              :disabled="!canConfig" placeholder="选择生效时间" />
+            <el-button type="primary" :disabled="!canConfig" @click="addPrice">新增版本</el-button>
+          </div>
+        </section>
       </div>
     </el-card>
 
-    <el-card v-loading="loading" shadow="never" class="mb12" data-guide="rate-matrix">
+    <el-card shadow="never" class="matrix-card">
       <template #header>
-        <div class="card-head">
-          <span class="card-head__title">全局默认费率</span>
-          <span class="muted">每格显示当前生效那一版的费率 · 生效时点 · 第几版；「vN」点开看历史</span>
+        <div class="matrix-head">
+          <b>维保费率矩阵 · {{ selectedModel?.model_code || '未选型号' }}</b>
+          <span class="muted">当前角色{{ canConfig ? '可维护费率' : '只读' }}；编辑格子后立即生效</span>
         </div>
       </template>
-
-      <el-empty v-if="loadError" :description="loadError">
-        <el-button @click="load">重试</el-button>
-      </el-empty>
-
-      <table v-else class="matrix">
-        <thead>
-          <tr>
-            <th class="matrix__corner">使用年限</th>
-            <th v-for="lv in levels" :key="lv.code">{{ lv.name }}</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="band in ageBands" :key="band.code">
-            <th class="matrix__rowhead">{{ band.label }}</th>
-            <td v-for="lv in levels" :key="lv.code">
-              <div class="cell">
-                <div class="cell__price" :class="{ 'cell__price--empty': !cellOf(0, band.code, lv.code).effective }">
-                  {{ priceText(cellOf(0, band.code, lv.code)) }}
-                </div>
-                <div class="cell__meta">
-                  <el-popover
-                    v-if="cellOf(0, band.code, lv.code).versionCount"
-                    placement="bottom"
-                    :width="440"
-                    trigger="click"
-                  >
-                    <template #reference>
-                      <el-button link type="primary" size="small">
-                        v{{ versionOf(cellOf(0, band.code, lv.code)) }} · 共 {{ cellOf(0, band.code, lv.code).versionCount }} 版
-                      </el-button>
-                    </template>
-                    <div class="hist">
-                      <div class="hist__title">历史版本（新的在上）</div>
-                      <div v-for="h in cellOf(0, band.code, lv.code).history" :key="h.id" class="hist__row">
-                        <div class="hist__line">
-                          <span class="hist__v">v{{ h.version_no }}</span>
-                          <span class="hist__at">{{ h.effective_at }}</span>
-                          <span class="hist__price">{{ rawPriceText(h) }}</span>
-                          <el-tag size="small" :type="histState(h, cellOf(0, band.code, lv.code)).type" effect="plain">
-                            {{ histState(h, cellOf(0, band.code, lv.code)).label }}
-                          </el-tag>
-                        </div>
-                        <div class="hist__actor">{{ traceText(h) }}</div>
-                      </div>
-                      <div class="hist__tip">停用的版本不会被删除：已发出的报价单还指着它当时的价。</div>
-                    </div>
-                  </el-popover>
-                  <span v-else class="muted">从未配置</span>
-                  <span v-if="!cellOf(0, band.code, lv.code).effective && cellOf(0, band.code, lv.code).versionCount" class="muted">
-                    · 当前无生效
-                  </span>
-                </div>
-                <div v-if="cellOf(0, band.code, lv.code).effective" class="cell__at muted">
-                  生效 {{ cellOf(0, band.code, lv.code).effective.effective_at }}
-                </div>
-                <div v-if="canConfig" class="cell__acts">
-                  <el-button link type="primary" size="small" @click="openEdit(cellOf(0, band.code, lv.code), band)">改价</el-button>
-                  <el-button
-                    v-if="cellOf(0, band.code, lv.code).effective"
-                    link
-                    type="danger"
-                    size="small"
-                    @click="retire(cellOf(0, band.code, lv.code), band, lv)"
-                  >停用</el-button>
-                </div>
-              </div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </el-card>
-
-    <!-- 型号例外 -->
-    <el-card shadow="never" data-guide="rate-exceptions">
-      <template #header>
-        <div class="card-head">
-          <span class="card-head__title">型号级例外</span>
-          <span class="muted">型号级例外优先于全局档；改动同样按「追加版本」处理</span>
-        </div>
-      </template>
-      <el-empty v-if="!exceptionCells.length" description="当前没有型号级例外" :image-size="70" />
-      <el-table v-else :data="exceptionCells" size="small" border>
-        <el-table-column label="型号" width="90">
-          <template #default="{ row }"><span class="mono">{{ row.modelCode || '—' }}</span></template>
-        </el-table-column>
-        <el-table-column label="年限区间" width="100">
-          <template #default="{ row }">{{ bandLabel(row.ageBand) }}</template>
-        </el-table-column>
-        <el-table-column label="档位" width="100">
-          <template #default="{ row }">{{ levelName(row.levelCode) }}</template>
-        </el-table-column>
-        <el-table-column label="当前价" min-width="210">
-          <template #default="{ row }">
-            <span :class="{ muted: !row.effective }">{{ priceText(row) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="生效时点" width="132">
-          <template #default="{ row }">{{ row.effective ? row.effective.effective_at : '—' }}</template>
-        </el-table-column>
-        <el-table-column label="版本" width="84">
-          <template #default="{ row }">
-            <el-popover v-if="row.versionCount" placement="left" :width="440" trigger="click">
-              <template #reference>
-                <el-button link type="primary" size="small">v{{ versionOf(row) }}</el-button>
-              </template>
-              <div class="hist">
-                <div class="hist__title">历史版本（新的在上）</div>
-                <div v-for="h in row.history" :key="h.id" class="hist__row">
-                  <div class="hist__line">
-                    <span class="hist__v">v{{ h.version_no }}</span>
-                    <span class="hist__at">{{ h.effective_at }}</span>
-                    <span class="hist__price">{{ rawPriceText(h) }}</span>
-                    <el-tag size="small" :type="histState(h, row).type" effect="plain">
-                      {{ histState(h, row).label }}
-                    </el-tag>
+      <el-empty v-if="!bands.length || !levels.length" description="还没有可编辑的格子" />
+      <div v-else class="matrix-scroll">
+        <table class="matrix">
+          <thead><tr><th>使用年限区间</th><th v-for="level in levels" :key="level.code">{{ level.name }}<small> · {{ level.code }}</small></th></tr></thead>
+          <tbody>
+            <tr v-for="band in bands" :key="band.code">
+              <th>{{ band.label }}</th>
+              <td v-for="level in levels" :key="level.code">
+                <template v-if="effectiveCell(band.code, level.code)?.price_mode === 'FIXED_UNIT_PRICE'">
+                  <div class="exception-label">型号例外 · 固定单价</div>
+                  <div class="cell-input"><el-input-number :model-value="fixedYuan(effectiveCell(band.code, level.code))" :min="1" :step="1000" :controls="false"
+                      :disabled="!canConfig" @change="saveFixed(band.code, level.code, $event)" /><span>元/年/台</span></div>
+                  <div class="cell-unit">{{ effectiveCell(band.code, level.code).exception_reason || '仅此型号' }}</div>
+                </template>
+                <template v-else>
+                  <div class="cell-input"><el-input-number :model-value="ratePercent(effectiveCell(band.code, level.code))" :min="0.0001" :max="10" :step="0.05" :precision="4" :controls="false"
+                      :disabled="!canConfig" placeholder="未配置" :aria-label="`${selectedModel?.model_code} ${band.label} ${level.name}费率`"
+                      @change="saveRate(band.code, level.code, $event)" /><span>%</span></div>
+                  <div class="cell-unit" v-if="effectiveCell(band.code, level.code) && currentPrice">
+                    单价 {{ fenToYuanText(unitPrice(effectiveCell(band.code, level.code))) }}
                   </div>
-                  <div class="hist__actor">{{ traceText(h) }}</div>
-                </div>
-              </div>
-            </el-popover>
-            <span v-else class="muted">—</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="例外原因" min-width="220" show-overflow-tooltip>
-          <template #default="{ row }">{{ (row.effective && row.effective.exception_reason) || '—' }}</template>
-        </el-table-column>
-        <el-table-column v-if="canConfig" label="操作" width="110">
-          <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row, bandOf(row.ageBand))">改价</el-button>
-            <el-button v-if="row.effective" link type="danger" @click="retire(row, bandOf(row.ageBand), { code: row.levelCode, name: levelName(row.levelCode) })">停用</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+                  <div v-else class="cell-unit muted">{{ currentPrice ? '未配置' : '先加市场价' }}</div>
+                </template>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </el-card>
 
-    <!-- 改价：追加一版，不覆盖旧值 -->
-    <el-dialog v-model="dlg.visible" :title="dlg.title" width="520px">
-      <el-form label-width="112px" :model="dlg">
-        <el-form-item label="归属">
-          <span>{{ dlg.modelId ? `${dlg.modelCode}（型号级例外）` : '全局默认' }} · {{ bandLabel(dlg.ageBand) }} · {{ dlg.levelName }}</span>
-        </el-form-item>
-        <el-form-item label="计价方式">
-          <el-radio-group v-model="dlg.priceMode">
-            <el-radio value="RATE_OF_LIST">按整机价费率</el-radio>
-            <el-radio value="FIXED_UNIT_PRICE">固定单价</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item v-if="dlg.priceMode === 'RATE_OF_LIST'" label="费率（%）" required>
-          <el-input-number v-model="dlg.ratePercent" :min="0.0001" :max="10" :step="0.1" :precision="4" style="width: 100%" />
-          <div class="muted form-tip">10000 = 整机价的 1%，上限 10%；1.000% 表示按整机价收 1%</div>
-        </el-form-item>
-        <el-form-item v-else label="固定单价（元）" required>
-          <el-input-number v-model="dlg.fixedYuan" :min="0.01" :step="1000" :precision="2" style="width: 100%" />
-        </el-form-item>
-        <el-form-item v-if="dlg.modelId" label="例外原因" required>
-          <el-input v-model="dlg.exceptionReason" placeholder="为什么这个型号不走全局费率（至少 2 字）" />
-        </el-form-item>
-        <el-form-item label="生效时点">
-          <el-date-picker
-            v-model="dlg.effectiveAt"
-            type="date"
-            value-format="YYYY-MM-DD"
-            :disabled-date="beforeToday"
-            style="width: 100%"
-          />
-          <div class="muted form-tip">只能选今天或以后；保存即生效，旧版本保留在历史里</div>
-        </el-form-item>
-        <el-alert
-          type="warning"
-          :closable="false"
-          show-icon
-          title="保存会追加一个新版本，不会改掉原价；已发出的报价单金额不受影响，新建的报价单按新价算。"
-        />
-      </el-form>
+    <el-card v-if="showLog" shadow="never" class="log-card">
+      <template #header><div class="matrix-head"><b>变更留痕</b><span class="muted">记录修改时间与操作人</span></div></template>
+      <div v-for="row in changeLogs" :key="row.id" class="log-row">
+        <time>{{ row.createdAt }}</time><span><b>{{ row.actorName || '演示用户' }}</b> · {{ logText(row.action) }} {{ row.quoteNo }}</span>
+      </div>
+      <el-empty v-if="!changeLogs.length" description="暂无变更留痕" :image-size="72" />
+    </el-card>
+
+    <el-dialog v-model="importVisible" title="导入费率矩阵 / 整机市场价" width="min(760px, 94vw)">
+      <el-steps :active="importStep" finish-status="success" align-center class="import-steps">
+        <el-step title="上传文件" /><el-step title="预检" /><el-step title="试运行" />
+      </el-steps>
+      <div v-if="importStep === 0" class="import-stage">
+        <el-upload drag action="#" :auto-upload="false" :limit="1" accept=".csv,.xlsx,.xls" :on-change="onImportFile" :on-remove="() => importFile = ''">
+          <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
+          <div class="el-upload__text">拖入配置文件，或 <em>点击选择</em></div>
+          <template #tip><div class="el-upload__tip">旧原型的导入向导是演示流程，不解析真实文件；这里会展示预检与试运行，不会写入配置。</div></template>
+        </el-upload>
+        <div v-if="importFile" class="selected-file">已选择：{{ importFile }}</div>
+      </div>
+      <div v-else-if="importStep === 1" class="import-stage">
+        <el-alert type="warning" :closable="false" title="预检示例结果：新增 1 行、修改 1 行、错误 2 行。存在错误时整批不能提交。" />
+        <el-table :data="importPreview" size="small" class="mt12"><el-table-column prop="line" label="行" width="60"/><el-table-column prop="model" label="型号"/><el-table-column prop="cell" label="矩阵格"/><el-table-column prop="state" label="预检结果"/><el-table-column prop="message" label="说明" min-width="240"/></el-table>
+      </div>
+      <div v-else class="import-stage">
+        <el-alert type="info" :closable="false" title="试运行会展示变更差异。当前原型没有连接真实导入解析，点击完成只结束演示，不修改共享配置。" />
+        <div class="dryrun"><b>B300 · 4–5 年 · 基础</b><span>1.500% → 1.600%</span><el-tag type="warning" effect="plain">示例修改</el-tag></div>
+      </div>
       <template #footer>
-        <el-button @click="dlg.visible = false">取消</el-button>
-        <el-button type="primary" :loading="dlg.saving" @click="submitEdit">追加版本</el-button>
+        <el-button v-if="importStep > 0" @click="importStep--">上一步</el-button>
+        <el-button @click="importVisible = false">取消</el-button>
+        <el-button v-if="importStep < 2" type="primary" :disabled="importStep === 0 && !importFile" @click="importStep++">{{ importStep === 0 ? '开始预检' : '试运行' }}</el-button>
+        <el-button v-else type="primary" @click="finishImport">完成演示</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-/* 维保费率矩阵 —— 报价取价的依据。
- *
- * 三条设计口径（改代码前先看）：
- *  1. **改价 = 追加版本**：绝不就地改旧行。已发出的报价单引用的是当时的版本，
- *     就地改会让「历史单的钱」跟着变。所以按钮叫「追加版本」，提示也这么写。
- *  2. **停用 ≠ 删除 ≠ 填 0**：停用后该档位报价直接 Q-1001（无价格，不兜底）；
- *     填 0 会算出一张 0 元单，更糟。确认框里把后果写死。
- *  3. **显示值只用后端给的 `effective.rateText`**：那是「配置页看到的价 = 报价用的价」
- *     的唯一保证。历史版本只有原始值，用「百分数/固定单价」这类不歧义的读法展示。
- */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Refresh } from '@element-plus/icons-vue'
+import { UploadFilled } from '@element-plus/icons-vue'
 import Mock from '@/mock'
 import { canCap } from '@/permissions'
 import { fenToYuanText } from '@/quote-display'
-import { todayStr, dateToStr } from '@/date'
 
 const meRole = (Mock.crmMe().data || {}).role
 const canConfig = canCap(meRole, 'quote.config')
-
 const loading = ref(false)
 const loadError = ref('')
 const asof = ref('')
 const cells = ref([])
-const ageBands = ref([])
+const bands = ref([])
 const levels = ref([])
+const models = ref([])
+const modelId = ref(null)
+const priceVersions = ref([])
+const showLog = ref(false)
+const importVisible = ref(false), importStep = ref(0), importFile = ref('')
+const importPreview = [
+  { line:2, model:'B300', cell:'1–3 年 · 基础', state:'修改', message:'示例费率保持不变' },
+  { line:3, model:'B300', cell:'4–5 年 · 基础', state:'修改', message:'示例费率 1.500% → 1.600%' },
+  { line:5, model:'B300', cell:'1–3 年 · 尊享', state:'错误', message:'费率为空，不能提交' },
+]
+const newPriceWan = ref(1800)
+const newPriceAt = ref(new Date(Date.now() + 86400000).toISOString().slice(0, 16).replace('T', ' ') + ':00')
 
-/* 单元格索引：全局格 modelId=0，例外格按 modelId 区分 */
-const keyOf = (modelId, ageBand, levelCode) => `${modelId}|${ageBand}|${levelCode}`
-const cellMap = computed(() => {
-  const m = {}
-  cells.value.forEach((c) => { m[keyOf(c.modelId, c.ageBand, c.levelCode)] = c })
-  return m
-})
-const cellOf = (modelId, ageBand, levelCode) => cellMap.value[keyOf(modelId, ageBand, levelCode)] || {
-  modelId, modelCode: '', ageBand, levelCode, effective: null, versionCount: 0, history: [],
+const selectedModel = computed(() => models.value.find((m) => Number(m.id) === Number(modelId.value)))
+const currentPrice = computed(() => priceVersions.value.find((p) => p.status === 'ACTIVE' && p.effective_at <= asof.value) || null)
+const changeLogs = computed(() => (Mock.quoteOperationLogs() || []).filter((x) => ['SAVE_RATE_CELL', 'SAVE_PRICE_VERSION'].includes(x.action)).slice().reverse().slice(0, 30))
+const keyOf = (id, band, level) => `${id}|${band}|${level}`
+const cellMap = computed(() => Object.fromEntries(cells.value.map((x) => [keyOf(x.modelId, x.ageBand, x.levelCode), x])))
+const effectiveCell = (band, level) => {
+  const own = cellMap.value[keyOf(modelId.value, band, level)]
+  const global = cellMap.value[keyOf(0, band, level)]
+  return own?.effective || global?.effective || null
 }
-const exceptionCells = computed(() => cells.value.filter((c) => Number(c.modelId) !== 0))
+const ratePercent = (cell) => cell?.rate_e6 ? Number((Number(cell.rate_e6) / 10000).toFixed(4)) : null
+const fixedYuan = (cell) => Number(cell?.fixed_unit_price_fen || 0) / 100
+const unitPrice = (cell) => cell?.price_mode === 'FIXED_UNIT_PRICE'
+  ? Number(cell.fixed_unit_price_fen || 0)
+  : Math.round(Number(currentPrice.value?.market_price_fen || 0) * Number(cell?.rate_e6 || 0) / 1000000)
+const wan = (fen) => (Number(fen || 0) / 100000000).toLocaleString('zh-CN', { maximumFractionDigits: 0 })
+const dateTime = () => new Date().toISOString().slice(0, 19).replace('T', ' ')
 
-const bandLabel = (code) => {
-  const hit = ageBands.value.find((b) => b.code === code)
-  return hit ? hit.label : code
-}
-const bandOf = (code) => ({ code, label: bandLabel(code) })
-const levelName = (code) => {
-  const hit = levels.value.find((l) => l.code === code)
-  return hit ? hit.name : code
-}
-
-/* 当前生效版本：价格用后端 rateText，版本号取那一行的 version_no */
-const priceText = (cell) => (cell && cell.effective ? cell.effective.rateText || '—' : '未配置')
-const versionOf = (cell) => {
-  if (!cell) return ''
-  if (cell.effective && cell.effective.version_no) return cell.effective.version_no
-  return cell.versionCount || 0
-}
-
-/** 只取 MM-DD HH:mm：弹层里不需要年份，秒也没人看 */
-const shortTime = (t) => {
-  const s0 = String(t || '')
-  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(s0)
-  if (m) return `${m[2]}-${m[3]} ${m[4]}:${m[5]}`
-  return s0 || '—'
-}
-
-/**
- * 版本留痕：费率是钱的源头，出争议第一个问题就是「谁改的、谁停的、为什么」。
- * 停用的版本带 retired_by / retired_at / retire_reason（后端停用时逐行写入），
- * 没停用的版本只有 created_by。
- */
-const traceText = (h) => {
-  if (!h) return '—'
-  if (h.status !== 'ACTIVE') {
-    const who = h.retired_by || '—'
-    const when = shortTime(h.retired_at)
-    const why = h.retire_reason ? `，原因：${h.retire_reason}` : ''
-    return `${who} 停用于 ${when}${why}`
-  }
-  return `${h.created_by || '—'} 改于 ${shortTime(h.created_at)}`
-}
-
-/* 历史行的状态标签：ACTIVE 只说明「没被停用」，不代表「正在被用」——
-   被新版本覆盖的旧值仍该读作「历史版本」，否则用户会以为有两版同时在生效 */
-const histState = (row, cell) => {
-  if (row.status !== 'ACTIVE') return { label: '已停用', type: 'info' }
-  const cur = cell && cell.effective
-  if (cur && Number(cur.id) === Number(row.id)) return { label: '当前生效', type: 'success' }
-  return { label: '历史版本', type: 'info' }
-}
-
-/* 历史行只有原始值：费率按百分数、固定单价按金额显示。
-   不拼「整机价 × 0.01（1.000%）」那种整句 —— 那是后端的格式，页面复刻就成了第二份文案。 */
-const rawPriceText = (row) => {
-  if (!row) return '—'
-  /* 后端给 history 每行也带了 rateText（与 effective 同一个 rateTextOf），
-     直接显示整句；只有老数据没这个字段时才退回原始值读法。 */
-  if (row.rateText) return row.rateText
-  if (row.price_mode === 'FIXED_UNIT_PRICE') return `固定单价 ${fenToYuanText(row.fixed_unit_price_fen)}`
-  const pct = Number(row.rate_e6) / 10000
-  return `费率 ${Number(pct.toFixed(4))}%`
+function loadPrices() {
+  if (!modelId.value) return
+  const r = Mock.listPriceVersions(modelId.value)
+  if (r.code !== 200) return ElMessage.error(r.msg)
+  priceVersions.value = (r.rows || []).slice().sort((a, b) => String(b.effective_at).localeCompare(String(a.effective_at)))
+  const modelVersions = priceVersions.value
+  const firstFutureOrCurrent = modelVersions.find((x) => x.effective_at <= asof.value)
+  newPriceWan.value = firstFutureOrCurrent ? Number(firstFutureOrCurrent.market_price_fen) / 100000000 : 1800
 }
 
 function load() {
   loading.value = true
   loadError.value = ''
   const e = Mock.quoteEnums()
-  if (e.code === 200) {
-    const d = e.data || {}
-    ageBands.value = (d.rateAxis && d.rateAxis.ageBands) || []
-    levels.value = (d.rateAxis && d.rateAxis.levels) || d.levels || []
-  } else {
-    ElMessage.error(e.msg)
+  if (e.code !== 200) { loading.value = false; loadError.value = e.msg; return ElMessage.error(e.msg) }
+  const d = e.data || {}
+  bands.value = d.rateAxis?.ageBands || []
+  levels.value = d.rateAxis?.levels || []
+  models.value = d.allModels || d.models || []
+  if (!models.value.some((m) => Number(m.id) === Number(modelId.value))) {
+    modelId.value = Number((models.value.find((m) => m.status === 'ENABLED') || models.value[0] || {}).id) || null
   }
   const r = Mock.listRateMatrix({})
   loading.value = false
-  if (r.code !== 200) {
-    loadError.value = r.msg
-    cells.value = []
-    return ElMessage.error(r.msg)
-  }
-  asof.value = (r.data && r.data.asof) || ''
-  cells.value = (r.data && r.data.cells) || []
+  if (r.code !== 200) { loadError.value = r.msg; return ElMessage.error(r.msg) }
+  asof.value = r.data?.asof || ''
+  cells.value = r.data?.cells || []
+  loadPrices()
 }
 
-/* ---------- 改价（追加版本） ---------- */
-const dlg = reactive({
-  visible: false,
-  saving: false,
-  title: '追加费率版本',
-  modelId: 0,
-  modelCode: '',
-  ageBand: '',
-  levelCode: '',
-  levelName: '',
-  priceMode: 'RATE_OF_LIST',
-  ratePercent: 1,
-  fixedYuan: 0,
-  exceptionReason: '',
-  effectiveAt: '',
-})
-
-function openEdit(cell, band) {
-  const eff = cell.effective || {}
-  dlg.modelId = Number(cell.modelId) || 0
-  dlg.modelCode = cell.modelCode || ''
-  dlg.ageBand = cell.ageBand
-  dlg.levelCode = cell.levelCode
-  dlg.levelName = levelName(cell.levelCode)
-  dlg.priceMode = eff.price_mode || 'RATE_OF_LIST'
-  dlg.ratePercent = eff.rate_e6 ? Number((Number(eff.rate_e6) / 10000).toFixed(4)) : 1
-  dlg.fixedYuan = eff.fixed_unit_price_fen ? Number(eff.fixed_unit_price_fen) / 100 : 0
-  dlg.exceptionReason = eff.exception_reason || ''
-  dlg.effectiveAt = todayStr()
-  dlg.title = `追加费率版本 · ${bandLabel(cell.ageBand)} · ${levelName(cell.levelCode)}`
-  dlg.saving = false
-  dlg.visible = true
+function nextRateEffective(band, level) {
+  const cell = cellMap.value[keyOf(modelId.value, band, level)] || cellMap.value[keyOf(0, band, level)]
+  const last = cell?.history?.[0]?.effective_at || ''
+  const next = dateTime()
+  if (!last || next > last) return next
+  const at = new Date(last.replace(' ', 'T') + 'Z')
+  at.setSeconds(at.getSeconds() + 1)
+  return at.toISOString().slice(0, 19).replace('T', ' ')
 }
 
-/* 生效时点只允许今天及以后：给过去时间后端会按「不得早于上一条」拒，
-   与其让人填了再报错，不如一开始就选不了 */
-const beforeToday = (d) => dateToStr(d) < todayStr()
-
-function submitEdit() {
-  const payload = {
-    modelId: dlg.modelId,
-    ageBand: dlg.ageBand,
-    levelCode: dlg.levelCode,
-    priceMode: dlg.priceMode,
-    effectiveAt: dlg.effectiveAt || todayStr(),
-  }
-  if (dlg.priceMode === 'RATE_OF_LIST') {
-    payload.rateE6 = Math.round(Number(dlg.ratePercent || 0) * 10000)
-  } else {
-    payload.fixedUnitPriceFen = Math.round(Number(dlg.fixedYuan || 0) * 100)
-  }
-  if (dlg.modelId) payload.exceptionReason = dlg.exceptionReason
-  dlg.saving = true
-  const r = Mock.saveRateCell(payload)
-  dlg.saving = false
+function saveRate(band, level, value) {
+  const pct = Number(value)
+  if (!(pct > 0)) return
+  const existing = effectiveCell(band, level)
+  const r = Mock.saveRateCell({
+    modelId: Number(modelId.value), ageBand: band, levelCode: level,
+    priceMode: 'RATE_OF_LIST', rateE6: Math.round(pct * 10000),
+    exceptionReason: existing && Number(existing.model_id) === 0 ? '旧原型矩阵中的型号费率' : (existing?.exception_reason || ''),
+    effectiveAt: nextRateEffective(band, level),
+  })
   if (r.code !== 200) return ElMessage.error(r.msg)
-  /* 后端 msg 已经是「已追加费率版本 v2（2026-11-11 起生效）」，直接用 —— 不自己拼版本号 */
-  ElMessage.success(r.msg)
-  dlg.visible = false
+  ElMessage.success(`已保存：${selectedModel.value?.model_code} / ${bandLabel(band)} / ${levelName(level)} = ${pct.toFixed(3)}%`)
   load()
 }
 
-/* ---------- 停用 ---------- */
-function retire(cell, band, level) {
-  ElMessageBox.prompt(
-    `停用后「${bandLabel(band.code)} · ${level.name}」这一档的<所有版本>都会失效，`
-      + '报价会直接失败（Q-1001 无价格，不会回落到更早的旧价）。'
-      + '已发出的报价单不受影响，因为历史版本不删。请填停用原因：',
-    '停用该档费率',
-    {
-      type: 'warning',
-      confirmButtonText: '确认停用',
-      cancelButtonText: '取消',
-      inputType: 'textarea',
-      inputPlaceholder: '如：该档位已下线 / 价格策略调整',
-      inputValidator: (v) => (String(v || '').trim().length >= 2 ? true : '请填写原因（至少 2 个字）'),
-    }
-  )
-    .then(({ value }) => {
-      const r = Mock.retireRateCell({
-        modelId: Number(cell.modelId) || 0,
-        ageBand: cell.ageBand,
-        levelCode: cell.levelCode,
-        reason: String(value || '').trim(),
-      })
-      if (r.code !== 200) return ElMessage.error(r.msg)
-      ElMessage.success(r.msg)
-      load()
-    })
-    .catch(() => {})
+function saveFixed(band, level, value) {
+  const yuan = Number(value)
+  if (!(yuan > 0)) return
+  const r = Mock.saveRateCell({ modelId: Number(modelId.value), ageBand: band, levelCode: level,
+    priceMode: 'FIXED_UNIT_PRICE', fixedUnitPriceFen: Math.round(yuan * 100), exceptionReason: '型号固定单价例外', effectiveAt: nextRateEffective(band, level) })
+  if (r.code !== 200) return ElMessage.error(r.msg)
+  ElMessage.success('型号例外单价已保存')
+  load()
 }
+
+function bandLabel(code) { return bands.value.find((x) => x.code === code)?.label || code }
+function levelName(code) { return levels.value.find((x) => x.code === code)?.name || code }
+
+function addPrice() {
+  const fen = Math.round(Number(newPriceWan.value || 0) * 100000000)
+  const r = Mock.savePriceVersion({ modelId: Number(modelId.value), marketPriceFen: fen, effectiveAt: newPriceAt.value })
+  if (r.code !== 200) return ElMessage.error(r.msg)
+  ElMessage.success(r.msg)
+  load()
+}
+
+function exportCurrent() {
+  const lines = [['model_code','age_band','service_level_code','price_mode','rate_e6','fixed_unit_price_fen','market_price_fen','effective_at']]
+  bands.value.forEach((band) => levels.value.forEach((level) => {
+    const cell = effectiveCell(band.code, level.code)
+    lines.push([selectedModel.value?.model_code || '', band.code, level.code, cell?.price_mode || '', cell?.rate_e6 || '', cell?.fixed_unit_price_fen || '', currentPrice.value?.market_price_fen || '', cell?.effective_at || ''])
+  }))
+  const csv = lines.map((row) => row.map((v) => `"${String(v ?? '').replaceAll('"', '""')}"`).join(',')).join('\r\n')
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }))
+  link.download = `维保费率矩阵_${selectedModel.value?.model_code || '当前型号'}.csv`
+  link.click()
+  URL.revokeObjectURL(link.href)
+}
+
+function restoreDefaults() {
+  ElMessageBox.confirm('将恢复报价相关配置种子（型号、市场价、费率、维修代码、附页与折扣策略）；已有报价单与操作留痕不会删除。', '恢复默认配置', {
+    type: 'warning', confirmButtonText: '恢复配置', cancelButtonText: '取消',
+  }).then(() => {
+    const r = Mock.restoreQuoteDefaults()
+    if (r.code !== 200) return ElMessage.error(r.msg)
+    ElMessage.success(r.msg)
+    load()
+  }).catch(() => {})
+}
+function openImport() { importStep.value = 0; importFile.value = ''; importVisible.value = true }
+function onImportFile(file) { importFile.value = file?.name || '' }
+function finishImport() { importVisible.value = false; ElMessage.info('导入演示已结束；没有修改报价配置。') }
+
+function logText(action) { return action === 'SAVE_RATE_CELL' ? '修改了费率矩阵' : '新增了整机市场价版本' }
 
 onMounted(load)
 </script>
 
 <style scoped>
-.head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-.head__left {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.head__right {
-  display: flex;
-  align-items: center;
-  font-size: 12px;
-}
-.ml8 {
-  margin-left: 8px;
-}
-.form-tip {
-  margin-top: 4px;
-  line-height: 1.5;
-}
-
-/* ---------------- 矩阵表 ---------------- */
-.matrix {
-  width: 100%;
-  border-collapse: separate;
-  border-spacing: 6px;
-  table-layout: fixed;
-}
-.matrix th {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--c-muted);
-  padding: 6px 8px;
-  text-align: left;
-}
-.matrix__corner {
-  width: 110px;
-}
-.matrix__rowhead {
-  vertical-align: top;
-  padding-top: 14px !important;
-  color: var(--c-ink-2) !important;
-  font-weight: 600 !important;
-}
-.cell {
-  background: var(--c-fill-2);
-  border: 1px solid var(--c-line-2);
-  border-radius: var(--c-radius-sm);
-  padding: 10px 12px;
-  min-height: 92px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.cell__price {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--c-ink);
-  line-height: 1.45;
-}
-.cell__price--empty {
-  color: var(--c-muted-2);
-  font-weight: 400;
-}
-.cell__meta {
-  font-size: 11.5px;
-}
-.cell__at {
-  font-size: 11px;
-}
-.cell__acts {
-  margin-top: auto;
-  display: flex;
-  gap: 10px;
-}
-
-/* 历史弹层 */
-.hist {
-  font-size: 12px;
-}
-.hist__title {
-  font-weight: 600;
-  margin-bottom: 6px;
-}
-.hist__row {
-  padding: 6px 0;
-  border-bottom: 1px dashed var(--c-line-2);
-}
-.hist__line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-/* 谁改/谁停：单起一行，原因写全（不塞 title 里） */
-.hist__actor {
-  margin-top: 3px;
-  padding-left: 42px;
-  color: var(--c-muted-2);
-  font-size: 11.5px;
-  line-height: 1.45;
-}
-.hist__v {
-  width: 34px;
-  color: var(--c-muted);
-}
-.hist__at {
-  width: 132px;
-  color: var(--c-muted);
-  font-variant-numeric: tabular-nums;
-}
-.hist__price {
-  flex: 1;
-}
-
-.hist__tip {
-  margin-top: 8px;
-  color: var(--c-muted-2);
-  font-size: 11.5px;
-  line-height: 1.5;
-}
-
-@media (max-width: 900px) {
-  .matrix {
-    display: block;
-    overflow-x: auto;
-  }
-}
+.rate-page { display: flex; flex-direction: column; gap: 12px; }
+.page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 4px 0 6px; }
+.page-head h2 { margin: 0; color: var(--c-ink); font-size: 24px; font-weight: 650; letter-spacing: -.02em; }
+.page-head p { margin: 7px 0 0; color: var(--c-muted); font-size: 14px; }
+.page-head__actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.filterbar { display: flex; align-items: center; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--c-line); flex-wrap: wrap; }
+.right { margin-left: auto; }
+.price-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding-top: 12px; }
+.price-pane { min-width: 0; padding: 16px; border: 1px solid var(--c-line); border-radius: var(--c-radius); background: var(--c-fill-2); }
+.pane-title { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; color: var(--c-ink-2); font-size: 13px; }
+.pane-title span { color: var(--c-muted-2); font-size: 12px; }
+.price-values { display: flex; align-items: flex-end; gap: 24px; flex-wrap: wrap; min-height: 76px; }
+.price-values div { display: flex; flex-direction: column; gap: 5px; }
+.price-values small { color: var(--c-muted); font-size: 11px; }
+.price-values strong { color: var(--c-ink); font-size: 24px; }
+.price-values em { color: var(--c-muted); font-size: 12px; font-style: normal; font-weight: 400; }
+.price-values b,.price-values span { color: var(--c-ink-2); font-size: 14px; font-weight: 500; }
+.price-history { max-height: 110px; overflow: auto; }
+.price-history__row { display: flex; align-items: center; gap: 10px; min-height: 30px; border-bottom: 1px solid var(--c-line-2); color: var(--c-ink-2); font-size: 12px; }
+.price-history__row time { color: var(--c-muted); font-variant-numeric: tabular-nums; }
+.price-history__row i { color: var(--c-muted); font-style: normal; }
+.price-add { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.price-add :deep(.el-date-editor) { width: 205px; }
+.price-add :deep(.el-input-number) { width: 92px; }
+.matrix-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.matrix-scroll { overflow-x: auto; }
+.matrix { width: 100%; min-width: 840px; border-collapse: collapse; table-layout: fixed; }
+.matrix th,.matrix td { padding: 12px 14px; border-bottom: 1px solid var(--c-line); text-align: left; vertical-align: top; }
+.matrix thead th { color: var(--c-muted); background: var(--c-fill-2); font-size: 12px; font-weight: 550; }
+.matrix thead small { color: var(--c-muted-2); font-size: 11px; font-weight: 400; }
+.matrix tbody th { width: 150px; color: var(--c-ink); font-size: 14px; font-weight: 600; }
+.matrix td { min-width: 150px; }
+.cell-input { display: flex; align-items: center; gap: 6px; }
+.cell-input :deep(.el-input-number) { width: 128px; }
+.cell-input :deep(.el-input__wrapper) { border-radius: 9px; }
+.cell-input span { color: var(--c-muted); font-size: 12px; white-space: nowrap; }
+.cell-unit { margin-top: 6px; color: var(--c-primary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.exception-label { margin-bottom: 6px; color: var(--c-warn-text); font-size: 11px; }
+.empty-note { padding: 10px 0; color: var(--c-muted); font-size: 12px; }
+.log-row { display: flex; gap: 18px; padding: 9px 0; border-bottom: 1px solid var(--c-line-2); color: var(--c-ink-2); font-size: 13px; }
+.log-row time { min-width: 180px; color: var(--c-muted); font-variant-numeric: tabular-nums; }
+.import-steps { margin: 4px 0 24px; }
+.import-stage { min-height: 220px; }
+.selected-file { margin-top: 12px; color: var(--c-ink-2); font-size: 13px; }
+.mt12 { margin-top: 12px; }
+.dryrun { display:flex; align-items:center; gap:14px; margin-top:18px; padding:14px; border:1px solid var(--c-line); border-radius:var(--c-radius); color:var(--c-ink-2); }
+.dryrun span { margin-left:auto; color:var(--c-primary); font-variant-numeric:tabular-nums; }
+.mb12 { margin-bottom: 0; }
+@media (max-width: 960px) { .price-grid { grid-template-columns: 1fr; } .right { margin-left: 0; width: 100%; } }
+@media (max-width: 680px) { .page-head { flex-direction: column; } .page-head h2 { font-size: 20px; } .log-row { flex-direction: column; gap: 3px; } }
 </style>

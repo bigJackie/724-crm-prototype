@@ -37,6 +37,7 @@
         </el-card>
       </el-col>
     </el-row>
+    <div class="muted mb12">统计时段按商机创建时间筛选；汇总与列表使用相同的阶段、状态、负责人和关键词条件。成单率＝赢单 ÷（赢单＋丢单）。</div>
 
     <el-card shadow="never">
       <template #header>
@@ -162,10 +163,12 @@ const cards = computed(() => {
 
 function load() {
   loading.value = true
-  const r = Mock.listOpportunities({ ...q, ...rangeQuery() })
+  const filters = { ...q, ...rangeQuery() }
+  const r = Mock.listOpportunities(filters)
   rows.value = r.rows || []
   total.value = r.total || 0
   emptyReason.value = r.emptyReason || ''
+  summary.value = Mock.reportOpportunity(filters).data || {}
   loading.value = false
 }
 
@@ -183,7 +186,6 @@ function goLead(row) {
 
 onMounted(() => {
   enums.value = Mock.enums().data
-  summary.value = Mock.reportOpportunity({ owner_user_id: q.owner_user_id || undefined, ...rangeQuery() }).data
   load()
 })
 </script>

@@ -96,8 +96,8 @@
     <el-dialog v-model="dlg.visible" :title="dlg.batch ? `批量分配 ${selection.length} 条` : '分配线索'" width="440px">
       <el-form label-width="90px">
         <el-form-item label="接收人" required>
-          <el-select v-model="dlg.owner_user_id" style="width: 100%" placeholder="选择销售">
-            <el-option v-for="s in salesStaff" :key="s.userId" :label="`${s.name}（${s.region}）`" :value="s.userId" />
+          <el-select v-model="dlg.owner_user_id" style="width: 100%" placeholder="选择销售或销售助理">
+            <el-option v-for="s in salesStaff" :key="s.userId" :label="`${s.name}（${roleLabel(s.role)} · ${s.region}）`" :value="s.userId" />
           </el-select>
         </el-form-item>
         <el-form-item label="分配说明">
@@ -128,7 +128,8 @@ const selection = ref([])
 const filter = reactive({ province_code: '', industry: '', customer_type: '', opportunity_flag: '' })
 const dlg = reactive({ visible: false, batch: false, owner_user_id: null, remark: '', target: null })
 
-const salesStaff = computed(() => (enums.value.staff || []).filter((s) => s.role === 'SALES' || s.role === 'SALES_DIRECTOR'))
+const salesStaff = computed(() => (enums.value.staff || []).filter((s) => ['SALES', 'SALES_DIRECTOR', 'ASSISTANT'].includes(s.role)))
+const roleLabel = (role) => ({ SALES: '销售', SALES_DIRECTOR: '销售负责人', ASSISTANT: '销售助理' }[role] || role)
 
 /** 待分配线索的「已等待」只能按录入时间算 —— 还没有 assign_time */
 function waitHours(row) {

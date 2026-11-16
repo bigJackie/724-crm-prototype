@@ -40,7 +40,7 @@
       <!-- 纸面：屏幕上模拟 A4 一页的宽度，打印时铺满并去掉阴影 -->
       <div class="paper" data-guide="preview-paper">
         <header class="doc-head">
-          <div class="doc-head__brand">柒贰肆安芯技术服务有限公司</div>
+          <div class="doc-head__brand">{{ supplier.name_cn }}</div>
           <h1 class="doc-head__title">{{ docTitle }}</h1>
           <div class="doc-head__meta">
             <span>报价单号：<b class="mono">{{ q.quoteNo }}</b></span>
@@ -137,10 +137,22 @@
           <!-- 供方信息目前没有配置来源，宁可只印公司名 + 盖章处，
                也不要用三个「—」凑一行（客户会读成「这公司没填联系方式」） -->
           <div class="doc-foot__supplier">
-            <span>供方：柒贰肆安芯技术服务有限公司</span>
+            <span>供方：{{ supplier.name_cn }}<template v-if="supplier.address"> · {{ supplier.address }}</template><template v-if="supplier.phone"> · {{ supplier.phone }}</template></span>
             <span class="doc-foot__stamp">（盖章处）</span>
           </div>
         </footer>
+      </div>
+      <div v-if="appendixServices.length || inspectionStandard.length" class="paper appendix-paper">
+        <header class="doc-head"><div class="doc-head__brand">{{ supplier.name_cn }}</div><h1 class="doc-head__title">服务内容与验机标准</h1><div class="appendix-notice">{{ appendixNotice }}</div></header>
+        <section v-for="group in appendixServices" :key="group.levelCode" class="appendix-section">
+          <h2>{{ levelName(group.levelCode) }}服务内容</h2>
+          <table class="appendix-table"><thead><tr><th>服务项目</th><th>类别</th><th>时效</th><th>服务内容</th></tr></thead><tbody>
+            <tr v-for="item in group.items" :key="item.serviceItem"><td>{{ item.serviceItem }}</td><td>{{ item.category }}</td><td>{{ item.timeliness }}</td><td>{{ item.content }}</td></tr>
+          </tbody></table>
+        </section>
+        <section v-if="inspectionStandard.length" class="appendix-section"><h2>验机标准</h2><table class="appendix-table"><thead><tr><th>检查类型</th><th>部件</th><th>检查标准</th></tr></thead><tbody>
+          <tr v-for="(item,index) in inspectionStandard" :key="index"><td>{{ item.checkType }}</td><td>{{ item.partName }}</td><td>{{ item.criteria }}</td></tr>
+        </tbody></table></section>
       </div>
     </template>
   </div>
@@ -170,7 +182,13 @@ const router = useRouter()
 
 const q = ref(null)
 const loadError = ref(null)
-const enums = ref({ levels: [], repairCodes: [], statuses: [], caliber: null })
+const enums = ref({ levels: [], repairCodes: [], statuses: [], caliber: null, serviceAppendix: [], inspectionStandard: [], appendixNotice: '' })
+const appendixServices = computed(() => [...new Set(lines.value.map((line) => line.levelCode).filter(Boolean))]
+  .map((code) => (enums.value.serviceAppendix || []).find((group) => group.levelCode === code)).filter(Boolean))
+const inspectionStandard = computed(() => enums.value.inspectionStandard || [])
+const supplier = computed(() => q.value?.companySnapshot || (enums.value.companies?.list || []).find((x) => x.id === q.value?.companyId) || (enums.value.companies?.list || []).find((x) => x.id === enums.value.companies?.defaultId) || { name_cn: '服务主体待配置', address: '', phone: '' })
+const appendixNotice = computed(() => enums.value.appendixNotice || '')
+const levelName = (code) => (enums.value.levels || []).find((item) => item.code === code)?.name || code
 
 const lines = computed(() => (q.value && q.value.lines) || [])
 /* 维修单没有「使用年限」概念（后端 REPAIR_ITEM 不存 serviceYears），整列不渲染 */
@@ -239,6 +257,8 @@ function load() {
 }
 
 function doPrint() {
+  const logged = Mock.addQuoteExportLog(q.value.quoteNo)
+  if (logged.code !== 200) return
   window.print()
 }
 
@@ -262,6 +282,10 @@ onMounted(() => {
       repairCodes: d.repairCodes || [],
       statuses: d.statuses || [],
       caliber: d.caliber || null,
+      serviceAppendix: d.serviceAppendix || [],
+      inspectionStandard: d.inspectionStandard || [],
+      appendixNotice: d.appendixNotice || '',
+      companies: d.companies || { list: [], defaultId: '' },
     }
   }
   load()
@@ -330,6 +354,13 @@ onBeforeUnmount(() => {
   padding: 44px 48px 36px;
   color: var(--c-ink);
 }
+.appendix-paper { margin-top: 24px; break-before: page; page-break-before: always; }
+.appendix-notice { margin-top: 12px; padding: 8px 10px; border: 1px solid #d99b32; color: #855b14; background: #fff8e8; font-size: 12px; }
+.appendix-section { margin-top: 22px; }
+.appendix-section h2 { margin: 0 0 8px; font-size: 15px; }
+.appendix-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.appendix-table th, .appendix-table td { border: 1px solid #d8d8d8; padding: 6px; text-align: left; vertical-align: top; }
+.appendix-table th { background: #f4f5f7; }
 .doc-head {
   border-bottom: 1.5px solid var(--c-ink);
   padding-bottom: 12px;
@@ -535,6 +566,7 @@ onBeforeUnmount(() => {
     padding: 0 !important;
     margin: 0 !important;
   }
+  body.quote-preview-mode .appendix-paper { break-before: page; page-break-before: always; }
   /* 表格行别跨页断：一行金额被切两半最难读 */
   body.quote-preview-mode .doc-table tr,
   body.quote-preview-mode .doc-table thead {

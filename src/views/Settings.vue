@@ -118,15 +118,15 @@
             <el-divider content-position="left">提醒方式</el-divider>
             <el-form-item label="站内消息">
               <el-switch v-model="cfg.channels.system" />
-              <div class="muted">系统内消息中心，随页面打开时结算</div>
+              <div class="muted">原型在打开消息中心时扫描并模拟发送，提醒会显示在站内消息列表</div>
             </el-form-item>
             <el-form-item label="邮件">
               <el-switch v-model="cfg.channels.email" />
-              <div class="muted">需接入邮件服务，当前仅登记开关</div>
+              <div class="muted">需邮件服务端；当前仅保存配置，不会向外发送</div>
             </el-form-item>
             <el-form-item label="飞书">
               <el-switch v-model="cfg.channels.feishu" />
-              <div class="muted">需接入飞书机器人，当前仅登记开关</div>
+              <div class="muted">需飞书机器人服务端；当前仅保存配置，不会向外发送</div>
             </el-form-item>
 
             <el-form-item>

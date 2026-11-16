@@ -81,6 +81,12 @@
           <span v-if="currentTabLabel"> / {{ currentTabLabel }}</span>
         </div>
         <div class="topbar-right">
+          <button class="sync-pill" :class="'sync-pill--' + syncStatus" :title="syncDescription" @click="openConflictDialog">
+            <el-skeleton v-if="syncStatus === 'connecting'" animated class="sync-skeleton">
+              <template #template><el-skeleton-item variant="text" /></template>
+            </el-skeleton>
+            <span v-else>{{ syncLabel }}</span>
+          </button>
           <el-button text size="small" :icon="Document" title="查看本版本的变更说明" @click="changelogOpen = true">
             更新日志
           </el-button>
@@ -88,11 +94,20 @@
           <el-badge :value="unread" :hidden="!unread" :max="99" class="msg-badge" data-guide="topbar-bell">
             <el-button circle size="small" :icon="Bell" @click="openMsg" />
           </el-badge>
-          <el-button text size="small" :icon="RefreshLeft" title="清空本地改动，回到种子数据" @click="resetData">
+          <el-button text size="small" :icon="RefreshLeft" title="重置所有共享演示数据" @click="resetData">
             重置数据
           </el-button>
         </div>
       </header>
+
+      <el-dialog v-model="conflictDialogOpen" title="共享数据有冲突" width="480px">
+        <p>其他人已修改同一类数据。本机改动仍保存在本地，系统已暂停自动覆盖。</p>
+        <template #footer>
+          <el-button @click="conflictDialogOpen = false">稍后处理</el-button>
+          <el-button @click="resolveConflict('cloud')">载入云端版本</el-button>
+          <el-button type="danger" @click="resolveConflict('local')">保留本地并覆盖云端</el-button>
+        </template>
+      </el-dialog>
 
       <div class="content">
         <!-- key 用 path + 身份版本号：
@@ -138,14 +153,14 @@
  * 菜单只有一层 —— 6 个模块，模块内部的子功能由 ModuleShell 用 tab 承载。
  * 身份切换放侧栏底部（与参考原型一致），切换后模块页重建，数据按新角色重新裁剪。
  */
-import { computed, onMounted, provide, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { watch } from 'vue'
 import { RefreshLeft, HomeFilled, Document, Share, TrendCharts, DataLine, Flag, Setting, Bell, Expand, User, PriceTag } from '@element-plus/icons-vue'
 import { MODULES } from '@/menu'
 import { filterModules } from '@/permissions'
-import Mock from '@/mock'
+import Mock, { resetOnlineStore, resolveOnlineConflict } from '@/mock'
 import GuideOverlay from '@/views/GuideOverlay.vue'
 import ChangelogDialog from '@/views/components/ChangelogDialog.vue'
 import { LATEST_ID } from '@/changelog.js'
@@ -172,6 +187,13 @@ const CHANGELOG_SEEN_KEY = 'crm-changelog-seen'
 /* 身份版本号：Mock 层的当前身份不是响应式数据，换人不改 URL 时组件不会重建。
    把它拼进 router-view 的 key（见模板）并暴露给子组件当响应式依赖。 */
 const roleEpoch = ref(0)
+const conflictDialogOpen = ref(false)
+const syncStatus = ref(typeof window !== 'undefined' ? (window.__crmSyncStatus || 'connecting') : 'connecting')
+const syncLabel = computed(() => ({ connecting: '云端连接中', online: '已同步', saving: '正在同步', offline: '离线 · 本地可用', conflict: '同步冲突 · 点击处理', local: '本地模式' }[syncStatus.value] || '本地可用'))
+const syncDescription = computed(() => syncStatus.value === 'offline'
+  ? '网络恢复后会自动同步；当前页面继续使用本地数据。'
+  : syncStatus.value === 'conflict' ? '本机和云端同时修改了同一类数据；自动同步已暂停，点击选择保留哪一份。'
+    : syncStatus.value === 'local' ? '未配置在线存储，正在使用本地演示数据。' : '演示数据会在多个浏览器间共享。')
 
 const toneTag = (t) => ({ danger: 'danger', warning: 'warning', primary: 'primary', success: 'success' }[t] || 'info')
 
@@ -181,8 +203,9 @@ function refreshUnread() {
 
 function openMsg() {
   msgVisible.value = true
-  // 打开时才扫一遍逾期提醒：惰性生成，不依赖定时任务
-  Mock.scanAlerts()
+  // 原型没有后台定时任务：用户打开消息中心时执行一次模拟发送，结果落入站内消息。
+  const scan = Mock.scanAlerts()
+  ElMessage.info(scan.msg || '已完成提醒扫描')
   const r = Mock.listMessages({ pageSize: 50 })
   msgList.value = r.rows || []
   refreshUnread()
@@ -284,12 +307,40 @@ function onRoleChange(userId) {
 }
 
 function resetData() {
-  ElMessageBox.confirm('将清空本地保存的改动，回到初始种子数据。确定？', '重置数据', { type: 'warning' })
-    .then(() => {
+  const shared = syncStatus.value !== 'local'
+  const message = shared
+    ? '这会把所有人共享的 CRM 演示数据恢复到初始种子，覆盖云端当前数据。确定继续？'
+    : '这会清空本地演示改动并恢复到初始种子。确定继续？'
+  ElMessageBox.confirm(message, '重置演示数据', { type: 'warning', confirmButtonText: '重置', cancelButtonText: '取消' })
+    .then(async () => {
       Mock.resetAll()
+      const synced = await resetOnlineStore()
+      if (syncStatus.value === 'conflict') {
+        conflictDialogOpen.value = true
+        return
+      }
+      if (shared && !synced) ElMessage.warning('本机已恢复初始数据；云端同步将在网络恢复后重试。')
       location.reload()
     })
     .catch(() => {})
+}
+
+function openConflictDialog() {
+  if (syncStatus.value === 'conflict') conflictDialogOpen.value = true
+}
+
+async function resolveConflict(strategy) {
+  const warning = strategy === 'cloud'
+    ? '将放弃本机尚未同步的改动，并载入云端版本。继续吗？'
+    : '将用本机这类数据覆盖云端版本，其他人的相关改动可能被覆盖。继续吗？'
+  try {
+    await ElMessageBox.confirm(warning, '确认处理同步冲突', { type: 'warning', confirmButtonText: '继续', cancelButtonText: '取消' })
+  } catch { return }
+  const resolved = await resolveOnlineConflict(strategy)
+  if (resolved) {
+    conflictDialogOpen.value = false
+    ElMessage.success(strategy === 'cloud' ? '已载入云端版本' : '已保留本地版本并同步到云端')
+  } else ElMessage.error('处理失败，当前数据仍保留在本地；请检查网络后重试。')
 }
 
 /** 读「已看版本」。隐私模式 / 禁用存储时 getItem 会抛错 → 当作没看过，最多多弹一次 */
@@ -331,7 +382,19 @@ onMounted(() => {
   syncMe()
   refreshUnread()
   maybeOpenChangelog()
+  window.addEventListener('crm-remote-change', onRemoteChange)
+  window.addEventListener('crm-sync-status', onSyncStatus)
 })
+
+function onRemoteChange() {
+  roleEpoch.value++
+  staff.value = Mock.listStaff()
+  syncMe()
+  refreshUnread()
+}
+onBeforeUnmount(() => window.removeEventListener('crm-remote-change', onRemoteChange))
+function onSyncStatus(event) { syncStatus.value = event.detail || 'offline' }
+onBeforeUnmount(() => window.removeEventListener('crm-sync-status', onSyncStatus))
 
 // 切页面时刷新未读数：动作产生的新消息能立刻反映到铃铛上
 watch(() => route.fullPath, refreshUnread)
@@ -641,6 +704,22 @@ watch(() => route.fullPath, refreshUnread)
   align-items: center;
   gap: 10px;
 }
+
+.sync-pill {
+  min-width: 76px;
+  color: var(--c-text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+.sync-pill--online { color: var(--el-color-success); }
+.sync-pill--offline { color: var(--el-color-warning); }
+.sync-pill--conflict { color: var(--el-color-danger); font-weight: 600; }
+.sync-pill--saving, .sync-pill--connecting { color: var(--el-color-primary); }
+.sync-skeleton { width: 68px; }
 .scope-tag {
   font-size: 11.5px;
   color: var(--c-muted);
