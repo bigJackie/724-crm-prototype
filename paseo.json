@@ -1,0 +1,25 @@
+{
+  "worktree": {
+    "setup": "npm ci\ncp \"$PASEO_SOURCE_CHECKOUT_PATH/.env.local\" .env.local || true"
+  },
+  "scripts": {
+    "dev": {
+      "type": "service",
+      "command": "npm run dev -- --port $PASEO_PORT"
+    },
+    "build": {
+      "command": "npm run build"
+    }
+  },
+  "metadataGeneration": {
+    "branchName": {
+      "instructions": "以 feat/ 或 fix/ 开头，个人分支使用 mb/ 前缀"
+    },
+    "commitMessage": {
+      "instructions": "使用带 scope 的 Conventional Commits"
+    },
+    "pullRequest": {
+      "instructions": "先写一段摘要，并包含 Test plan 部分"
+    }
+  }
+}
