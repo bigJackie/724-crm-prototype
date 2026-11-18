@@ -90,8 +90,8 @@ export const MODULES = [
          改价是「追加版本」，停用不删行，这两条语义都写在页面里。 */
       { key: 'rate', label: '维保费率矩阵', view: 'QuoteRateMatrix' },
       { key: 'repair', label: '维修报价代码', view: 'QuoteRepairCode' },
-      { key: 'settings', label: '设置', view: 'QuoteSettings' },
       { key: 'policy', label: '倍率与折扣策略', view: 'QuotePolicy' },
+      { key: 'settings', label: '基础设置', view: 'QuoteSettings' },
     ],
   },
   {

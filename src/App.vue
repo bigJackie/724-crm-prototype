@@ -100,7 +100,7 @@
         </div>
       </header>
 
-      <el-dialog v-model="conflictDialogOpen" title="共享数据有冲突" width="480px">
+      <el-dialog append-to-body v-model="conflictDialogOpen" title="共享数据有冲突" width="480px">
         <p>其他人已修改同一类数据。本机改动仍保存在本地，系统已暂停自动覆盖。</p>
         <template #footer>
           <el-button @click="conflictDialogOpen = false">稍后处理</el-button>
@@ -735,7 +735,7 @@ watch(() => route.fullPath, refreshUnread)
   min-width: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  padding: 28px 32px 64px;
+  padding: 28px 32px;
 }
 
 /* ---------------- 响应式：手机端（需求 5.11） ---------------- */
@@ -743,7 +743,7 @@ watch(() => route.fullPath, refreshUnread)
    640 以下表格与表单改为竖排 —— 再窄横屏就会横向滚动，销售外出用不了。 */
 @media (max-width: 1100px) {
   .content {
-    padding: 22px 18px 48px;
+    padding: 22px 18px;
   }
 }
 
@@ -774,7 +774,7 @@ watch(() => route.fullPath, refreshUnread)
     padding: 0 12px;
   }
   .content {
-    padding: 16px 12px 36px;
+    padding: 16px 12px;
   }
 }
 
@@ -786,7 +786,7 @@ watch(() => route.fullPath, refreshUnread)
     display: none;
   }
   .content {
-    padding: 12px 10px 32px;
+    padding: 12px 10px;
   }
 }
 </style>

@@ -80,7 +80,7 @@
               </div>
             </template>
             <el-empty v-if="!data.recent.length" description="还没有在跟的线索" :image-size="70" />
-            <el-table v-else :data="data.recent" size="small" @row-click="(r) => openLead(r)">
+            <el-table highlight-current-row v-else :data="data.recent" size="small" @row-click="(r) => openLead(r)">
               <el-table-column label="编号" width="92">
                 <template #default="{ row }"><span class="mono">{{ row.leadCode }}</span></template>
               </el-table-column>

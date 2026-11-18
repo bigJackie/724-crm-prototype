@@ -18,7 +18,7 @@
           <span class="muted">首跟及时率按设置页的首跟时限判定</span>
         </div>
       </template>
-      <el-table :data="data.rows" size="small" border>
+      <el-table highlight-current-row :data="data.rows" size="small" border>
         <el-table-column prop="ownerName" label="负责人" width="110" />
         <el-table-column prop="assigned" label="分配数" width="90" align="right" />
         <el-table-column prop="accepted" label="接收数" width="90" align="right" />

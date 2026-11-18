@@ -232,8 +232,9 @@ body {
   letter-spacing: -0.016em;
 }
 .el-card__body {
-  padding: 4px 22px 20px;
+  padding: 20px 22px;
 }
+.el-card__header + .el-card__body { padding-top: 4px; }
 /* 只有筛选卡时不需要 hover 抬阴影，避免整页都在动 */
 .el-card.no-hover:hover {
   box-shadow: var(--c-shadow);
@@ -718,3 +719,33 @@ body,
     table-layout: fixed;
   }
 }
+
+/* 全 CRM 统一：点击行后保持选中高亮，悬浮样式不可覆盖选中态。 */
+.el-table { --el-table-current-row-bg-color: var(--el-color-primary-light-9); }
+.el-table__body tr.current-row > td.el-table__cell,
+table tbody tr.crm-current-row > td,
+table tbody tr.crm-current-row > th {
+  background: var(--el-color-primary-light-9) !important;
+  transition: none !important;
+}
+@media print {
+  table tbody tr.crm-current-row > td,
+  table tbody tr.crm-current-row > th { background: transparent !important; }
+}
+
+/* 遮罩固定在视口内，超长内容仅在弹窗正文内部滚动。 */
+.el-overlay { overflow: hidden; }
+.el-overlay-dialog { overflow: hidden; display: flex; align-items: center; justify-content: center; padding: 24px 0; box-sizing: border-box; }
+.el-overlay-dialog .el-dialog { display: flex; flex-direction: column; min-height: 0; max-height: calc(100dvh - 48px); margin: 0 auto !important; }
+.el-overlay-dialog .el-dialog.is-fullscreen { max-height: 100dvh; }
+.el-dialog__header, .el-dialog__footer { flex: none; }
+.el-dialog__body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.el-overlay-message-box { overflow: hidden; }
+.el-message-box { display: flex; flex-direction: column; max-height: calc(100dvh - 48px); }
+.el-message-box__header, .el-message-box__btns { flex: none; }
+.el-message-box__content { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+
+/* MessageBox 原来的 inline-block 伪元素居中与 flex 布局冲突，统一按视口居中。 */
+.el-overlay-message-box { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; padding:24px; box-sizing:border-box; overflow:hidden; }
+.el-overlay-message-box::after { display:none !important; }
+.el-overlay-message-box .el-message-box { margin:0 !important; flex:0 1 auto; width:100%; max-width:min(var(--el-messagebox-width,420px), calc(100vw - 48px)); }

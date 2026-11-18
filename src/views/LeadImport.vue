@@ -83,7 +83,7 @@
 
               <el-tabs v-model="resultTab">
                 <el-tab-pane :label="`可导入 ${checked.ok.length}`" name="ok">
-                  <el-table :data="checked.ok" size="small" border max-height="320">
+                  <el-table highlight-current-row :data="checked.ok" size="small" border max-height="320">
                     <el-table-column prop="rowNo" label="行号" width="70" />
                     <el-table-column prop="data.customerName" label="客户名称" min-width="180" show-overflow-tooltip />
                     <el-table-column prop="data.contactName" label="联系人" width="90" />
@@ -98,7 +98,7 @@
                 </el-tab-pane>
 
                 <el-tab-pane :label="`有问题 ${checked.fail.length}`" name="fail">
-                  <el-table :data="checked.fail" size="small" border max-height="320">
+                  <el-table highlight-current-row :data="checked.fail" size="small" border max-height="320">
                     <el-table-column prop="rowNo" label="行号" width="70" />
                     <el-table-column prop="customerName" label="客户名称" min-width="160" show-overflow-tooltip />
                     <el-table-column label="问题" min-width="260">
@@ -136,7 +136,7 @@
             </div>
           </template>
           <el-empty v-if="!records.length" description="还没有导入过" :image-size="60" />
-          <el-table v-else :data="records" size="mini" border>
+          <el-table highlight-current-row v-else :data="records" size="mini" border>
             <el-table-column prop="batchNo" label="批次号" width="160" />
             <el-table-column prop="fileName" label="文件名" min-width="180" show-overflow-tooltip />
             <el-table-column prop="total" label="总行数" width="80" align="right" />

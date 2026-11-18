@@ -12,7 +12,7 @@
         <el-button type="primary" :icon="Plus" :disabled="!canManage" data-guide="staff-add" @click="openCreate">新增账号</el-button>
       </div>
 
-      <el-table :data="filtered" size="small" border row-key="userId" data-guide="staff-table">
+      <el-table highlight-current-row :data="filtered" size="small" border row-key="userId" data-guide="staff-table">
         <el-table-column prop="name" label="姓名" width="120" />
         <el-table-column prop="dept" label="部门" min-width="140" />
         <el-table-column label="角色" width="130">
@@ -47,7 +47,7 @@
       </el-table>
     </el-card>
 
-    <el-dialog v-model="dlg.visible" :title="dlg.userId ? '编辑账号' : '新增账号'" width="480px">
+    <el-dialog append-to-body v-model="dlg.visible" :title="dlg.userId ? '编辑账号' : '新增账号'" width="480px">
       <el-form label-width="86px">
         <el-form-item label="姓名" required>
           <el-input v-model="dlg.name" placeholder="真实姓名" />

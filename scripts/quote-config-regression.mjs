@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict'
+import { beijingTime, fenToWanText, priceInputToFen } from '../src/quote-display.js'
+
+assert.equal(beijingTime('2026-11-17T16:30:45Z'), '2026-11-18 00:30:45')
+assert.equal(beijingTime('2026-11-17 14:00:00'), '2026-11-17 14:00:00')
+assert.equal(beijingTime('2026-11-17T00:00:00-05:00'), '2026-11-17 13:00:00')
+assert.equal(fenToWanText(1900000000), '1,900')
+assert.equal(priceInputToFen(1900, '万元'), 1900000000)
+assert.equal(priceInputToFen(19000000, '元'), 1900000000)
+assert.equal(priceInputToFen(0.000001, '万元'), 1)
+assert.equal(priceInputToFen(0.01, '元'), 1)
+console.log('PASS 8/8：北京时间转换与万元/元/分换算')
+
+// 数据层：未来版本、中间插入、边界生效及重复时点保护。
+const memory = new Map()
+globalThis.window = { localStorage: { getItem: key => memory.get(key) ?? null, setItem: (key, value) => memory.set(key, value), removeItem: key => memory.delete(key) } }
+const { default: Mock } = await import('../src/mock/index.js')
+const { setCurrentUserId } = await import('../src/mock/engine.js')
+setCurrentUserId(1009)
+const savePrice = (effectiveAt, marketPriceFen) => Mock.savePriceVersion({ modelId: 1, effectiveAt, marketPriceFen })
+assert.equal(savePrice('2098-01-01 00:00:00', 2000000000).code, 200)
+assert.equal(savePrice('2099-01-01 00:00:00', 3000000000).code, 200)
+assert.equal(savePrice('2098-07-01 00:00:00', 2500000000).code, 200)
+let result = Mock.listPriceVersions(1, { asof: '2098-06-01 12:00:00' })
+assert.equal(result.data.currentPrice.market_price_fen, 2000000000)
+assert.equal(result.rows.find(row => row.isLatestPending).effective_at, '2099-01-01 00:00:00')
+assert.equal(result.rows.find(row => row.priceState === 'CURRENT').priceStateLabel, '当前生效')
+assert.equal(result.rows.find(row => row.effective_at === '2098-07-01 00:00:00').priceStateLabel, '待生效')
+result = Mock.listPriceVersions(1, { asof: '2098-07-01 00:00:00' })
+assert.equal(result.data.currentPrice.market_price_fen, 2500000000)
+const before = JSON.stringify(Mock.listPriceVersions(1).rows)
+assert.equal(savePrice('2098-07-01 00:00:00', 999999).bizCode, 'Q-2002')
+assert.equal(JSON.stringify(Mock.listPriceVersions(1).rows), before)
+assert.ok(Mock.listPriceVersions(1, { asof: '2100-01-01 00:00:00' }).rows.every(row => !row.isLatestPending))
+setCurrentUserId(1005)
+assert.equal(savePrice('2098-08-01 00:00:00', 2700000000).code, 403)
+console.log('PASS 12/12：价格版本插入、当前生效、未来版本、重复保护及权限')

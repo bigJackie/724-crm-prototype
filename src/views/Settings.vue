@@ -14,7 +14,7 @@
             <span class="muted">一级来源共 8 类 + 来源待确认；二级来源挂在对应一级下</span>
             <el-button type="primary" :icon="Plus" :disabled="!canDict('SOURCE_L1')" @click="openDict('SOURCE_L1')">新增一级来源</el-button>
           </div>
-          <el-table :data="l1Rows" size="small" border row-key="dict_value" data-guide="dict-table">
+          <el-table highlight-current-row :data="l1Rows" size="small" border row-key="dict_value" data-guide="dict-table">
             <el-table-column type="expand">
               <template #default="{ row }">
                 <div class="sub-wrap">
@@ -22,7 +22,7 @@
                     <span class="muted">二级来源（{{ childrenOf(row.dict_value).length }}）</span>
                     <el-button link type="primary" :icon="Plus" :disabled="!canDict('SOURCE_L2')" @click="openDict('SOURCE_L2', row.dict_value)">新增二级</el-button>
                   </div>
-                  <el-table :data="childrenOf(row.dict_value)" size="small" border empty-text="尚未配置二级来源">
+                  <el-table highlight-current-row :data="childrenOf(row.dict_value)" size="small" border empty-text="尚未配置二级来源">
                     <el-table-column prop="dict_value" label="编码" width="200" />
                     <el-table-column prop="dict_label" label="名称" />
                     <el-table-column label="状态" width="90">
@@ -60,7 +60,7 @@
             <span class="muted">{{ d.hint }}</span>
             <el-button type="primary" :icon="Plus" :disabled="!canDict(d.type)" @click="openDict(d.type)">新增{{ d.label }}</el-button>
           </div>
-          <el-table :data="dictRows[d.type] || []" size="small" border :empty-text="d.emptyText">
+          <el-table highlight-current-row :data="dictRows[d.type] || []" size="small" border :empty-text="d.emptyText">
             <el-table-column prop="dict_value" label="编码" width="220" />
             <el-table-column prop="dict_label" label="名称" />
             <el-table-column label="状态" width="90">
@@ -138,7 +138,7 @@
     </el-card>
 
     <!-- 字典编辑弹窗 -->
-    <el-dialog v-model="dlg.visible" :title="dlg.title" width="460px">
+    <el-dialog append-to-body v-model="dlg.visible" :title="dlg.title" width="460px">
       <el-form label-width="90px">
         <el-form-item v-if="dlg.parent" label="所属一级">
           <span>{{ l1Name(dlg.parent) }}</span>

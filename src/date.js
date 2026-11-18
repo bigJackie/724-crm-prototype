@@ -27,3 +27,12 @@ export const dateToStr = (d) => {
   const p = (x) => String(x).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
+
+/** 无时区的存档日期按业务北京时间解释；ISO 时戳转换为北京时间。 */
+export const beijingTime = (value) => {
+  if (!value) return '—'
+  const raw = String(value)
+  const input = value instanceof Date ? value : new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? raw : raw.replace(' ', 'T') + '+08:00')
+  if (!Number.isFinite(input.getTime())) return '—'
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(input)
+}

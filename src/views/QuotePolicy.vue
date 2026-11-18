@@ -1,6 +1,5 @@
 <template>
   <div class="policy-page">
-    <div class="page-head"><div><h2>配置中心 · 倍率与折扣策略</h2><p>设置新明细行默认系数，以及报价页的上浮快捷档</p></div></div>
     <el-alert v-if="!canConfig" type="info" :closable="false" show-icon class="mb12" title="当前角色只读：请联系销售负责人或系统管理员维护报价策略。" />
     <div class="policy-grid">
       <el-card shadow="never">
@@ -9,8 +8,8 @@
       </el-card>
       <el-card shadow="never">
         <template #header><div class="section-head"><b>对外上浮档</b><span class="muted">快捷按钮会出现在报价明细上</span></div></template>
-        <div class="tiers"><el-tag v-for="(tier,index) in tiers" :key="tier" effect="plain" type="primary">+{{ tier - 100 }}% <el-button link type="danger" :disabled="!canConfig" :aria-label="`删除上浮档 ${tier}`" @click="tiers.splice(index,1)">×</el-button></el-tag></div>
-        <div class="input-row add-tier"><el-input-number v-model="newTier" :min="1" :max="100" :controls="false" :disabled="!canConfig" placeholder="上浮幅度，如 10" /><span class="muted">%</span><el-button :disabled="!canConfig" @click="addTier">添加上浮档</el-button><el-button type="primary" :disabled="!canConfig" @click="save">保存</el-button></div>
+        <div class="tiers"><el-tag v-for="(tier,index) in tiers" :key="tier" effect="plain" type="primary">+{{ tier - 100 }}% <el-button link type="danger" :disabled="!canConfig" :aria-label="`删除上浮档 ${tier}`" @click="removeTier(index)">×</el-button></el-tag></div>
+        <div class="input-row add-tier"><el-input-number v-model="newTier" :min="1" :max="100" :controls="false" :disabled="!canConfig" placeholder="上浮幅度，如 10" /><span class="muted">%</span><el-button type="primary" :disabled="!canConfig" @click="addTier">添加上浮档</el-button></div>
       </el-card>
     </div>
   </div>
@@ -18,7 +17,7 @@
 
 <script setup>
 import { onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import Mock from '@/mock'
 import { canCap } from '@/permissions'
 const canConfig = canCap((Mock.crmMe().data || {}).role, 'quote.config')
@@ -31,16 +30,28 @@ function load() {
   defaultCoef.value = Number(r.data?.policy?.default_coef || 100)
   tiers.value = (r.data?.policy?.markup_tiers || []).slice()
 }
+async function removeTier(index) {
+  const coefficient = tiers.value[index]
+  try {
+    await ElMessageBox.confirm('确认删除此上浮档？删除后立即保存并影响新报价的快捷选项。', '删除上浮档', { type: 'warning', confirmButtonText: '确认删除', confirmButtonClass: 'el-button--danger', cancelButtonText: '取消' })
+    const r = Mock.deleteQuoteMarkupTier({ coefficient })
+    if (r.code !== 200) return ElMessage.error(r.msg)
+    tiers.value = r.data.markup_tiers
+    ElMessage.success(r.msg)
+  } catch {}
+}
 function addTier() {
   const value = 100 + Number(newTier.value || 0)
   if (value <= 100 || value > 200) return ElMessage.error('上浮幅度须在 1%–100% 之间')
   if (tiers.value.includes(value)) return ElMessage.warning(`+${value - 100}% 已存在`)
-  tiers.value.push(value)
-  tiers.value.sort((a,b) => a-b)
+  const r = Mock.addQuoteMarkupTier({ coefficient:value })
+  if (r.code !== 200) return ElMessage.error(r.msg)
+  tiers.value = r.data.markup_tiers
   newTier.value = null
+  ElMessage.success(r.msg)
 }
 function save() {
-  const r = Mock.saveQuotePolicy({ defaultCoef: Number(defaultCoef.value), markupTiers: tiers.value })
+  const r = Mock.saveQuotePolicy({ defaultCoef: Number(defaultCoef.value) })
   if (r.code !== 200) return ElMessage.error(r.msg)
   ElMessage.success(r.msg)
   load()

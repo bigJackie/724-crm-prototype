@@ -214,7 +214,7 @@
         data-guide="discount-lock"
       />
 
-      <el-table
+      <el-table highlight-current-row
         :data="form.lines"
         size="small"
         border
@@ -683,8 +683,11 @@ function applyBatchCoef() {
   ElMessage.success(`已将整单系数填充为 ${value}%`)
 }
 
-function removeLine(index) {
-  form.lines.splice(index, 1)
+async function removeLine(index) {
+  try {
+    await ElMessageBox.confirm('确认删除这条报价明细？', '删除报价明细', { type: 'warning', confirmButtonText: '确认删除', confirmButtonClass: 'el-button--danger', cancelButtonText: '取消' })
+    form.lines.splice(index, 1)
+  } catch {}
 }
 
 /* 行「齐没齐」：没齐的行不发去算价（后端会按行号报错，一个空行就让整单算不出钱）。
@@ -781,7 +784,7 @@ function onTypeChange(next) {
   }
   ElMessageBox.confirm('切换报价类型会清空现有明细行，是否继续？', '切换报价类型', {
     type: 'warning',
-    confirmButtonText: '继续切换',
+    confirmButtonClass: 'el-button--danger', confirmButtonText: '继续切换',
     cancelButtonText: '取消',
   })
     .then(() => applyType(next))
@@ -1057,7 +1060,7 @@ function doDelete() {
   ElMessageBox.confirm(
     `删除后这张报价单不再出现在列表里。确认删除 ${form.quoteNo}？`,
     '删除报价单',
-    { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' }
+    { type: 'warning', confirmButtonClass: 'el-button--danger', confirmButtonText: '确认删除', cancelButtonText: '取消' }
   )
     .then(() => {
       const r = Mock.deleteQuote(form.quoteNo)

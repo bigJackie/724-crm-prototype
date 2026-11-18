@@ -31,7 +31,7 @@ import * as msgApi from './messages.js'
 import * as quoteApi from './quote.js'
 import { roleName, STAFF, SCOPE_TEXT, ROLE_LABEL } from './constants.js'
 import { actionsOf, canDo } from './engine.js'
-import { initializeRemote, resolveRemoteConflict, syncRemote } from './remote.js'
+import { initializeRemote, resolveRemoteConflict, syncRemote, refreshRemote } from './remote.js'
 
 /* ---------- 存档 ---------- */
 const store = createStore('crm', {
@@ -109,7 +109,7 @@ const RAW = { ...api, ...report, ...workbench, ...io, ...msgApi, ...quoteApi }
 /** 只读方法（这些尽管前缀像写，实际不改数据） */
 const READ_ONLY = new Set(['listLeads', 'listFollows', 'listOpportunities', 'listActivities', 'listDict', 'listStaff', 'getLead', 'getOpportunity', 'matchSubject', 'reportOverview', 'reportChannel', 'reportFollow', 'reportFunnel', 'reportOpportunity', 'reportIndustry', 'enums', 'crmMe', 'configApi', 'canDo', 'actionsOf', 'decorateLead', 'missingFields', 'canonicalDictType', 'dictOf', 'isValidOpportunity', 'workbench', 'panelOf', 'scopeOf', 'MSG_TYPE'])
 const READ_ONLY2 = new Set(['listMessages', 'unreadCount', 'scanAlerts'])
-const QUOTE_WRITE_ACTIONS = new Set(['saveQuote','issueQuote','acceptQuote','rejectQuote','contractQuote','voidQuote','deleteQuote','saveRateCell','savePriceVersion','saveRepairCode','retireRepairCode','restoreQuoteDefaults','saveQuoteCompanies'])
+const QUOTE_WRITE_ACTIONS = new Set(['saveQuote','issueQuote','acceptQuote','rejectQuote','contractQuote','voidQuote','deleteQuote','saveRateCell','savePriceVersion','deletePriceVersion','saveRepairCode','setRepairCodeStatus','saveRepairCodeCopy','deleteRepairCode','retireRepairCode','restoreQuoteDefaults','saveQuoteCompanies','addQuoteMarkupTier','deleteQuoteMarkupTier','saveQuotePolicy','saveQuoteModel','setQuoteModelStatus','deleteQuoteModel','saveQuoteMaintenance','saveQuoteAppendix','saveQuoteCompany','setQuoteCompanyStatus','setDefaultQuoteCompany','deleteQuoteCompany'])
 
 /**
  * 重置数据：清存档 + 让派生缓存失效。
@@ -138,6 +138,10 @@ const Mock = {
   roleLabel: ROLE_LABEL,
 
   resetAll,
+  async refreshQuoteData() {
+    store.reload()
+    await refreshRemote(remoteCollections, () => store.reload(), () => store.save())
+  },
   getRev,
   usage,
   storageVersion: STORAGE_VERSION,
@@ -174,6 +178,7 @@ Object.keys(RAW).forEach((k) => {
         id: QUOTE_OPERATION_LOGS.reduce((m, row) => Math.max(m, Number(row.id) || 0), 0) + 1,
         action: k.replace(/([A-Z])/g, '_$1').toUpperCase(),
         quoteNo: result.quoteNo || (args[0] && args[0].quoteNo) || (typeof args[0] === 'string' ? args[0] : ''),
+        modelCode: result.model_code || '',
         actorId: me.userId || null, actorName: me.name || '演示用户', actorRole: me.role || null,
         createdAt: new Date().toISOString(),
       })

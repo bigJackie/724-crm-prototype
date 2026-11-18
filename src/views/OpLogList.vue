@@ -29,7 +29,7 @@
     </el-card>
 
     <el-card shadow="never">
-      <el-table :data="rows" data-guide="oplog-table" size="small" border v-loading="loading">
+      <el-table highlight-current-row :data="rows" data-guide="oplog-table" size="small" border v-loading="loading">
         <el-table-column prop="op_time" label="时间" width="160" />
         <el-table-column label="类型" width="100">
           <template #default="{ row }">

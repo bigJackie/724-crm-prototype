@@ -40,7 +40,7 @@
       </el-empty>
 
       <template v-else>
-        <el-table v-loading="loading" :data="rows" size="small" border data-guide="quote-table">
+        <el-table highlight-current-row v-loading="loading" :data="rows" size="small" border data-guide="quote-table">
           <el-table-column label="报价单号" width="164">
             <template #default="{ row }"><span class="mono">{{ row.quoteNo }}</span></template>
           </el-table-column>

@@ -66,3 +66,8 @@ export const taxRateText = (caliber) => {
   if (!Number.isFinite(bp) || bp <= 0) return ''
   return `${Number((bp / 100).toFixed(2))}%`
 }
+
+export { beijingTime } from './date.js'
+
+export const fenToWanText = (fen) => (Number(fen) / 1000000).toLocaleString('zh-CN', { maximumFractionDigits: 6 })
+export const priceInputToFen = (amount, unit) => Math.round(Number(amount) * (unit === '万元' ? 1000000 : 100))

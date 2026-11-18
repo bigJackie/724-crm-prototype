@@ -36,7 +36,7 @@
       </el-empty>
 
       <template v-else>
-        <el-table
+        <el-table highlight-current-row
           v-loading="loading"
           :data="rows"
           size="small"

@@ -99,7 +99,7 @@
         </el-popover>
       </div>
 
-      <el-table :data="rows" size="small" border row-key="leadId" v-loading="loading" data-guide="pool-table" @selection-change="onSelectionChange">
+      <el-table highlight-current-row :data="rows" size="small" border row-key="leadId" v-loading="loading" data-guide="pool-table" @selection-change="onSelectionChange">
         <el-table-column type="selection" width="42" :selectable="(r) => r.status === 'PENDING_ASSIGN'" />
         <el-table-column label="线索编号" width="96">
           <template #default="{ row }"><span class="mono">{{ row.leadCode }}</span></template>
@@ -182,7 +182,7 @@
     </el-card>
 
     <!-- 分配弹窗 -->
-    <el-dialog v-model="assignVisible" :title="assignForm.batch ? `批量分配 ${assignForm.ids.length} 条` : '分配线索'" width="460px">
+    <el-dialog append-to-body v-model="assignVisible" :title="assignForm.batch ? `批量分配 ${assignForm.ids.length} 条` : '分配线索'" width="460px">
       <el-form label-width="90px">
         <el-form-item label="线索">
           <span>{{ assignTarget.customerName }}</span>
@@ -208,7 +208,7 @@
     </el-dialog>
 
     <!-- 关闭弹窗 -->
-    <el-dialog v-model="closeVisible" title="关闭线索" width="480px">
+    <el-dialog append-to-body v-model="closeVisible" title="关闭线索" width="480px">
       <el-alert type="warning" :closable="false" show-icon class="mb12">
         关闭必须填写原因与说明
       </el-alert>

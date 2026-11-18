@@ -6,6 +6,7 @@ import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 
 import App from './App.vue'
 import router from './router'
+import { installTableRowHighlight } from './table-row-highlight'
 import Mock, { initializeOnlineStore } from './mock'
 
 /* 原型专用：#/workbench?as=1005 直接以该身份打开。
@@ -29,3 +30,4 @@ Object.entries(ElementPlusIconsVue).forEach(([name, comp]) => {
 app.use(ElementPlus, { locale: zhCn })
 app.use(router)
 app.mount('#app')
+installTableRowHighlight()

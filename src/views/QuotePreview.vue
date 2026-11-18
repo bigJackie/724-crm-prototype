@@ -145,13 +145,14 @@
       <div v-if="appendixServices.length || inspectionStandard.length" class="paper appendix-paper">
         <header class="doc-head"><div class="doc-head__brand">{{ supplier.name_cn }}</div><h1 class="doc-head__title">服务内容与验机标准</h1><div class="appendix-notice">{{ appendixNotice }}</div></header>
         <section v-for="group in appendixServices" :key="group.levelCode" class="appendix-section">
-          <h2>{{ levelName(group.levelCode) }}服务内容</h2>
-          <table class="appendix-table"><thead><tr><th>服务项目</th><th>类别</th><th>时效</th><th>服务内容</th></tr></thead><tbody>
-            <tr v-for="item in group.items" :key="item.serviceItem"><td>{{ item.serviceItem }}</td><td>{{ item.category }}</td><td>{{ item.timeliness }}</td><td>{{ item.content }}</td></tr>
+          <h2>{{ group.title || levelName(group.levelCode) + '服务内容' }}</h2>
+          <p v-if="group.positioning">{{ group.positioning }}</p>
+          <table class="appendix-table"><colgroup><col v-for="(column,index) in group.columns" :key="column.key" :style="{ width: columnPercent(group.columns)[index] }" /></colgroup><thead><tr><th v-for="column in group.columns" :key="column.key">{{ column.label }}</th></tr></thead><tbody>
+            <tr v-for="(item,index) in group.items" :key="index"><td v-for="column in group.columns" :key="column.key">{{ item[column.key] }}</td></tr>
           </tbody></table>
         </section>
-        <section v-if="inspectionStandard.length" class="appendix-section"><h2>验机标准</h2><table class="appendix-table"><thead><tr><th>检查类型</th><th>部件</th><th>检查标准</th></tr></thead><tbody>
-          <tr v-for="(item,index) in inspectionStandard" :key="index"><td>{{ item.checkType }}</td><td>{{ item.partName }}</td><td>{{ item.criteria }}</td></tr>
+        <section v-if="inspectionStandard.length" class="appendix-section"><h2>{{ inspectionSchema.title }}</h2><table class="appendix-table"><colgroup><col v-for="(column,index) in inspectionSchema.columns" :key="column.key" :style="{ width: columnPercent(inspectionSchema.columns)[index] }" /></colgroup><thead><tr><th v-for="column in inspectionSchema.columns" :key="column.key">{{ column.label }}</th></tr></thead><tbody>
+          <tr v-for="(item,index) in inspectionStandard" :key="index"><td v-for="column in inspectionSchema.columns" :key="column.key">{{ item[column.key] }}</td></tr>
         </tbody></table></section>
       </div>
     </template>
@@ -170,6 +171,7 @@
  * 打印走浏览器 ⌘P，不做 PDF 生成：这个原型里多一个 PDF 库只为了导出，
  * 不值得；用户要 PDF 时系统打印对话框里选「另存为 PDF」就行。
  */
+import { inspectionTemplate } from '@/lib/quote/templates'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Printer } from '@element-plus/icons-vue'
@@ -183,11 +185,14 @@ const router = useRouter()
 const q = ref(null)
 const loadError = ref(null)
 const enums = ref({ levels: [], repairCodes: [], statuses: [], caliber: null, serviceAppendix: [], inspectionStandard: [], appendixNotice: '' })
+const appendixData = computed(() => q.value?.appendixSnapshot || enums.value)
+const inspectionSchema = computed(() => appendixData.value.inspectionTemplate || inspectionTemplate({}, appendixData.value.inspectionStandard || []))
+const columnPercent = columns => { const total = columns.reduce((sum, col) => sum + Number(col.width), 0); return columns.map(col => `${Number(col.width) / total * 100}%`) }
 const appendixServices = computed(() => [...new Set(lines.value.map((line) => line.levelCode).filter(Boolean))]
-  .map((code) => (enums.value.serviceAppendix || []).find((group) => group.levelCode === code)).filter(Boolean))
-const inspectionStandard = computed(() => enums.value.inspectionStandard || [])
+  .map((code) => (appendixData.value.serviceAppendix || []).find((group) => group.levelCode === code)).filter(Boolean))
+const inspectionStandard = computed(() => inspectionSchema.value.items || appendixData.value.inspectionStandard || [])
 const supplier = computed(() => q.value?.companySnapshot || (enums.value.companies?.list || []).find((x) => x.id === q.value?.companyId) || (enums.value.companies?.list || []).find((x) => x.id === enums.value.companies?.defaultId) || { name_cn: '服务主体待配置', address: '', phone: '' })
-const appendixNotice = computed(() => enums.value.appendixNotice || '')
+const appendixNotice = computed(() => (enums.value.appendixNotice || '') + (q.value && q.value.status !== 'DRAFT' && !q.value.appendixSnapshot ? ' 旧报价没有附页快照，当前附页仅为配置参考。' : ''))
 const levelName = (code) => (enums.value.levels || []).find((item) => item.code === code)?.name || code
 
 const lines = computed(() => (q.value && q.value.lines) || [])
@@ -284,6 +289,7 @@ onMounted(() => {
       caliber: d.caliber || null,
       serviceAppendix: d.serviceAppendix || [],
       inspectionStandard: d.inspectionStandard || [],
+      inspectionTemplate: d.inspectionTemplate,
       appendixNotice: d.appendixNotice || '',
       companies: d.companies || { list: [], defaultId: '' },
     }
@@ -357,8 +363,9 @@ onBeforeUnmount(() => {
 .appendix-paper { margin-top: 24px; break-before: page; page-break-before: always; }
 .appendix-notice { margin-top: 12px; padding: 8px 10px; border: 1px solid #d99b32; color: #855b14; background: #fff8e8; font-size: 12px; }
 .appendix-section { margin-top: 22px; }
+.appendix-section > p { white-space: pre-wrap; }
 .appendix-section h2 { margin: 0 0 8px; font-size: 15px; }
-.appendix-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.appendix-table { table-layout: fixed; overflow-wrap: anywhere; white-space: pre-wrap; width: 100%; border-collapse: collapse; font-size: 11px; }
 .appendix-table th, .appendix-table td { border: 1px solid #d8d8d8; padding: 6px; text-align: left; vertical-align: top; }
 .appendix-table th { background: #f4f5f7; }
 .doc-head {

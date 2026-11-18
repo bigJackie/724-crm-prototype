@@ -31,7 +31,7 @@
       <el-col :xs="24" :lg="12" class="mb12">
         <el-card shadow="never">
           <template #header>阶段分布</template>
-          <el-table :data="data.byStage || []" size="small" border>
+          <el-table highlight-current-row :data="data.byStage || []" size="small" border>
             <el-table-column prop="label" label="当前阶段" min-width="120" />
             <el-table-column prop="count" label="商机数" width="90" align="right" />
             <el-table-column label="预计金额" min-width="130" align="right">
@@ -43,7 +43,7 @@
       <el-col :xs="24" :lg="12" class="mb12">
         <el-card shadow="never">
           <template #header>负责人业绩</template>
-          <el-table :data="data.byOwner || []" size="small" border empty-text="该周期暂无商机">
+          <el-table highlight-current-row :data="data.byOwner || []" size="small" border empty-text="该周期暂无商机">
             <el-table-column prop="ownerName" label="负责人" min-width="100" />
             <el-table-column prop="total" label="商机" width="70" align="right" />
             <el-table-column prop="open" label="在谈" width="70" align="right" />

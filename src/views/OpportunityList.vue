@@ -47,7 +47,7 @@
         </div>
       </template>
 
-      <el-table :data="rows" size="small" border v-loading="loading" data-guide="opp-table">
+      <el-table highlight-current-row :data="rows" size="small" border v-loading="loading" data-guide="opp-table">
         <!-- 空态要分清「本来就没有」和「不归你看」：商机列表已按角色裁范围，
              助理/工程师看到 0 条时，写「暂无商机」会让人以为系统里真没有 -->
         <template #empty>

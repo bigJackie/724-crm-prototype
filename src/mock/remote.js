@@ -282,3 +282,27 @@ export async function resolveRemoteConflict(strategy) {
     return false
   } finally { busy = false }
 }
+
+/** 手动刷新只拉取远端干净集合，保留待同步修改和冲突保护。 */
+export async function refreshRemote(collections, beforeApply = () => {}, afterApply = () => {}) {
+  const cfg = config()
+  if (!cfg) return
+  if (busy) throw new Error('数据正在同步，请稍后刷新')
+  if (conflict) throw new Error('存在同步冲突，请先处理冲突后刷新')
+  busy = true
+  try {
+    const rows = await readRows(cfg)
+    // 网络请求期间其他标签页可能写入；应用远端数据前再次对齐磁盘。
+    beforeApply()
+    restoreDirty()
+    captureVersions(rows)
+    applyRows(collections, rows, { onlyClean: true })
+    afterApply()
+    online = true
+    status('online')
+  } catch (error) {
+    if (error.code === 'CRM_SYNC_CONFLICT') markConflict(error)
+    else markOffline(error)
+    throw error
+  } finally { busy = false }
+}

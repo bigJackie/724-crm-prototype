@@ -8,7 +8,7 @@
         </div>
       </template>
 
-      <el-table :data="rows" size="small" border v-loading="loading">
+      <el-table highlight-current-row :data="rows" size="small" border v-loading="loading">
         <el-table-column prop="activity_name" label="活动名称" min-width="220" show-overflow-tooltip />
         <el-table-column label="归属二级来源" width="140">
           <template #default="{ row }">{{ row.sourceL2Name || '—' }}</template>
@@ -39,7 +39,7 @@
       </el-table>
     </el-card>
 
-    <el-dialog v-model="dlg.visible" :title="form.activity_id ? '编辑活动' : '新增活动'" width="520px">
+    <el-dialog append-to-body v-model="dlg.visible" :title="form.activity_id ? '编辑活动' : '新增活动'" width="520px">
       <el-form label-width="110px">
         <el-form-item label="活动名称" required>
           <el-input v-model="form.activity_name" placeholder="如：2026 秋季 AI 算力产业峰会" />

@@ -45,7 +45,7 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="dlg.visible" :title="dlg.title" width="520px">
+    <el-dialog append-to-body v-model="dlg.visible" :title="dlg.title" width="520px">
       <el-form label-width="110px">
         <el-form-item v-for="f in dlg.fields" :key="f.key" :label="f.label">
           <el-input v-model="f.value" :placeholder="f.placeholder" />

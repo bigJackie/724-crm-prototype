@@ -62,7 +62,7 @@
           </template>
 
           <el-empty v-if="!rows.length" description="当前维度下没有待分配线索" :image-size="80" />
-          <el-table v-else :data="rows" size="small" border @selection-change="onSelect">
+          <el-table highlight-current-row v-else :data="rows" size="small" border @selection-change="onSelect">
             <el-table-column type="selection" width="42" />
             <el-table-column prop="leadCode" label="线索编号" width="98" />
             <el-table-column label="客户/公司" min-width="170" show-overflow-tooltip>
@@ -93,7 +93,7 @@
       </el-col>
     </el-row>
 
-    <el-dialog v-model="dlg.visible" :title="dlg.batch ? `批量分配 ${selection.length} 条` : '分配线索'" width="440px">
+    <el-dialog append-to-body v-model="dlg.visible" :title="dlg.batch ? `批量分配 ${selection.length} 条` : '分配线索'" width="440px">
       <el-form label-width="90px">
         <el-form-item label="接收人" required>
           <el-select v-model="dlg.owner_user_id" style="width: 100%" placeholder="选择销售或销售助理">

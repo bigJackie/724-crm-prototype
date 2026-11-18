@@ -129,6 +129,8 @@ export const CAP_ROLES = {
      销售要能**看**当前费率（报价前确认），**改**只给负责人与超管 —— 改一格费率会改变后续
      所有报价的金额，这是定价权，不该与录单权同级。 */
   'quote.config': ['SUPER_ADMIN', 'SALES_DIRECTOR'],
+  'quote.model.delete': ['SUPER_ADMIN', 'SALES_DIRECTOR'],
+  'quote.repair.delete': ['SUPER_ADMIN', 'SALES_DIRECTOR'],
   /* 商机的三个写动作：只给销售侧。
      商务（BIZ_MANAGER）能读商机（看合同口径的上游），但**不能推进阶段/赢单/丢单** ——
      商务管合同与回款，销售阶段是销售的事实，让商务替他推进等于把过程与结果混成一个人。

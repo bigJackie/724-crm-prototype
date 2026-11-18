@@ -45,7 +45,7 @@
               
             </div>
           </template>
-          <el-table :data="data.statusDist" size="small" border>
+          <el-table highlight-current-row :data="data.statusDist" size="small" border>
             <el-table-column label="阶段组" width="90">
               <template #default="{ row }">
                 <span class="pill" :class="'pill--' + groupTone(row.group)">{{ groupName(row.group) }}</span>

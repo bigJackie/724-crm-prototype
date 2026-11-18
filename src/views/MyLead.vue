@@ -21,7 +21,7 @@
       </el-tabs>
 
       <el-empty v-if="!rows.length" :description="emptyText" :image-size="80" />
-      <el-table v-else :data="rows" size="small" border data-guide="my-list">
+      <el-table highlight-current-row v-else :data="rows" size="small" border data-guide="my-list">
         <el-table-column prop="leadCode" label="线索编号" width="98" />
         <el-table-column label="客户/公司" min-width="200" show-overflow-tooltip>
           <template #default="{ row }"><LeadNameCell :row="row" /></template>
@@ -60,7 +60,7 @@
     </el-card>
 
     <!-- 退回 -->
-    <el-dialog v-model="ret.visible" title="退回线索" width="440px">
+    <el-dialog append-to-body v-model="ret.visible" title="退回线索" width="440px">
       <el-form label-width="80px">
         <el-form-item label="退回原因" required>
           <el-input v-model="ret.reason" type="textarea" :rows="3" placeholder="如：非本区域客户 / 已有专人跟进" />
@@ -73,7 +73,7 @@
     </el-dialog>
 
     <!-- 写跟进 -->
-    <el-dialog v-model="fol.visible" title="写跟进" width="560px">
+    <el-dialog append-to-body v-model="fol.visible" title="写跟进" width="560px">
       <el-form label-width="96px">
         <el-form-item label="跟进时间" required>
           <el-date-picker v-model="fol.followTime" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" style="width: 100%" />
@@ -117,7 +117,7 @@
     </el-dialog>
 
     <!-- 重启（含跟进） -->
-    <el-dialog v-model="rst.visible" title="重启跟进" width="480px">
+    <el-dialog append-to-body v-model="rst.visible" title="重启跟进" width="480px">
       <el-form label-width="96px">
         <el-form-item label="重启原因" required>
           <el-input v-model="rst.reason" type="textarea" :rows="2" placeholder="如：客户预算恢复，要求重新推进" />

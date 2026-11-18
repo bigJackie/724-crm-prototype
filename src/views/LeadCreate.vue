@@ -223,8 +223,8 @@
     </el-card>
 
     <!-- 查重命中：只提示，不拦截 -->
-    <el-dialog v-model="dupVisible" title="发现疑似重复" width="620px">
-      <el-table :data="dupList" size="small" border>
+    <el-dialog append-to-body v-model="dupVisible" title="发现疑似重复" width="620px">
+      <el-table highlight-current-row :data="dupList" size="small" border>
         <el-table-column prop="leadCode" label="线索编号" width="100" />
         <el-table-column label="客户名称" min-width="180" show-overflow-tooltip>
           <template #default="{ row }"><LeadNameCell :row="row" /></template>
@@ -243,7 +243,7 @@
          与上面「线索查重」的区别：查重只是提醒（线索层面可能重复），
          这里是「客户已经在别人手上」，选错了会让两个销售同时跟一家客户，
          所以不允许关掉弹窗了事 —— 只有两个出口（同一客户 / 不同客户+理由）。 -->
-    <el-dialog
+    <el-dialog append-to-body
       v-model="custDup.visible"
       title="疑似已有客户"
       width="740px"
@@ -254,7 +254,7 @@
         <div class="cust-dup__tip">
           该客户已有跟进人，继续建线索会与对方并行跟进。请先确认这条线索属于下面哪一家。
         </div>
-        <el-table :data="custDup.rows" size="small" border>
+        <el-table highlight-current-row :data="custDup.rows" size="small" border>
           <el-table-column width="44" align="center">
             <template #default="{ row }">
               <el-radio v-model="custDup.pickedCode" :value="row.customerCode" :aria-label="`选择 ${row.customerCode}`" />

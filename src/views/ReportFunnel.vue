@@ -47,7 +47,7 @@
               <span class="card-head__title">阶段转化率</span>
             </div>
           </template>
-          <el-table :data="data.conversions" size="small" border>
+          <el-table highlight-current-row :data="data.conversions" size="small" border>
             <el-table-column label="转化" min-width="180">
               <template #default="{ row }">{{ row.from }} → {{ row.to }}</template>
             </el-table-column>

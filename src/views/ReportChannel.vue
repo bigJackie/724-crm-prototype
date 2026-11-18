@@ -30,7 +30,7 @@
           
         </div>
       </template>
-      <el-table :data="data.rows" size="small" border show-summary :summary-method="sumL1">
+      <el-table highlight-current-row :data="data.rows" size="small" border show-summary :summary-method="sumL1">
         <el-table-column prop="label" label="一级来源" min-width="140" />
         <el-table-column prop="leadCount" label="线索量" width="90" align="right" />
         <el-table-column prop="validCount" label="有效线索" width="90" align="right" />
@@ -52,7 +52,7 @@
       <el-col :xs="24" :lg="12">
         <el-card shadow="never" class="mb12">
           <template #header><span class="card-head__title">二级来源明细</span></template>
-          <el-table :data="data.byL2" size="small" border>
+          <el-table highlight-current-row :data="data.byL2" size="small" border>
             <el-table-column prop="label" label="二级来源" min-width="120" />
             <el-table-column label="所属一级" width="130">
               <template #default="{ row }">{{ l1Name(row.parent) }}</template>
@@ -68,7 +68,7 @@
         <el-card shadow="never" class="mb12">
           <template #header><span class="card-head__title">活动贡献</span></template>
           <el-empty v-if="!data.byActivity || !data.byActivity.length" description="区间内没有带活动的线索" :image-size="70" />
-          <el-table v-else :data="data.byActivity" size="small" border>
+          <el-table highlight-current-row v-else :data="data.byActivity" size="small" border>
             <el-table-column prop="activityName" label="活动" min-width="180" show-overflow-tooltip />
             <el-table-column prop="startDate" label="开始" width="105" />
             <el-table-column prop="leadCount" label="线索量" width="80" align="right" />

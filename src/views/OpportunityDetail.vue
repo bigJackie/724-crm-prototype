@@ -105,7 +105,7 @@
             title="商机已进入报价阶段，但还没有报价单。"
           />
 
-          <el-table v-loading="quotesLoading" :data="quotes" size="small" border>
+          <el-table highlight-current-row v-loading="quotesLoading" :data="quotes" size="small" border>
             <el-table-column label="报价单号" width="122">
               <template #default="{ row }"><span class="mono">{{ row.quoteNo }}</span></template>
             </el-table-column>
@@ -190,7 +190,7 @@
     </el-row>
 
     <!-- 阶段推进 -->
-    <el-dialog v-model="stageDlg.visible" title="推进阶段" width="440px">
+    <el-dialog append-to-body v-model="stageDlg.visible" title="推进阶段" width="440px">
       <el-form label-width="90px">
         <el-form-item label="当前阶段">
           <span>{{ opp && opp.stageName }}</span>
@@ -214,7 +214,7 @@
     </el-dialog>
 
     <!-- 赢单 -->
-    <el-dialog v-model="winDlg.visible" title="赢单" width="440px">
+    <el-dialog append-to-body v-model="winDlg.visible" title="赢单" width="440px">
       <el-form label-width="90px">
         <el-form-item label="成交金额">
           <el-input-number v-model="winDlg.amount" :min="0" :step="10000" style="width: 100%" />
@@ -236,7 +236,7 @@
     </el-dialog>
 
     <!-- 丢单 -->
-    <el-dialog v-model="loseDlg.visible" title="丢单" width="440px">
+    <el-dialog append-to-body v-model="loseDlg.visible" title="丢单" width="440px">
       <el-form label-width="90px">
         <el-form-item label="丢单原因" required>
           <el-select v-model="loseDlg.lose_reason" style="width: 100%">
