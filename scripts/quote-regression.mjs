@@ -17,11 +17,14 @@ let total=0, pass=0
 const check=(label,cond,extra='')=>{ total++; if(cond) pass++; console.log(`  ${cond?'PASS ✅':'FAIL ❌'} ${label}${extra?' | '+extra:''}`) }
 const head=(t)=>console.log('\n== '+t+' ==')
 
-/* 造数据：助理 1 张（无商机）、销售 A 1 张、助理替 A 录 1 张挂 9201 */
+/* 商机选填，关联时必须有效；保留助理代录他人商机的明确例外，商机详情仍按原范围裁剪。 */
 head('准备数据')
-as(1010); const qAs = Mock.saveQuote({quoteType:'MAINT',customerName:'助理的',lines:L}).data
-as(1005); const qA  = Mock.saveQuote({quoteType:'MAINT',customerName:'销售A的',lines:L}).data
-as(1010); const qAs2= Mock.saveQuote({quoteType:'MAINT',customerName:'助理代录挂A商机',opportunityId:9201,lines:L}).data
+as(1009);Mock.saveQuotePolicy({defaultCoef:100})
+const fixture=JSON.parse(mem.get(KEY));fixture.opportunities.push({...fixture.opportunities.find(o=>o.oppId===9201),oppId:99010,opp_no:'OPP2026990010',opp_name:'助理责任链回归',owner_user_id:1010,ownerName:'助理'})
+mem.set(KEY,JSON.stringify(fixture));Mock.saveQuotePolicy({defaultCoef:100})
+as(1010); const qAs = Mock.saveQuote({opportunityId:99010,quoteType:'MAINT',customerName:'助理的',lines:L}).data
+as(1005); const qA  = Mock.saveQuote({opportunityId:9201,quoteType:'MAINT',customerName:'销售A的',lines:L}).data
+as(1010); const qAs2= Mock.saveQuote({quoteType:'MAINT',customerName:'历史助理代录挂A商机',opportunityId:9201,lines:L}).data
 console.log(`  三张单：${qAs.quoteNo} / ${qA.quoteNo} / ${qAs2.quoteNo}`)
 
 head('① 列表空态三态（fe 提的第 1 条）')
@@ -44,7 +47,7 @@ check('getQuote 别人的单 → 403 + 统一文案', g1.code===403 && g1.msg.in
 as(1006); const g2=Mock.listQuotesByOpportunity(9201)
 check('listQuotesByOpportunity 不返回不归他的单', g2.rows.length===0)
 as(1005); const g3=Mock.listQuotesByOpportunity(9201)
-check('商机负责人能看到自己商机下的单', g3.rows.length===1, g3.rows.map(r=>r.quoteNo).join(','))
+check('商机负责人能看到自己商机下的单', g3.rows.length===2, g3.rows.map(r=>r.quoteNo).join(','))
 
 head('③ 越界 403 —— 写路径（fe 提的第 2 条后半）')
 const before=raw(qA.quoteNo)
@@ -72,7 +75,7 @@ check('更新缺 rowVersion → Q-1004', miss.bizCode==='Q-1004')
 as(1005); const stale=Mock.saveQuote({quoteNo:qA.quoteNo,rowVersion:1,lines:[]})
 check('旧 rowVersion → Q-2002', stale.bizCode==='Q-2002')
 as(1005)
-const lc=Mock.saveQuote({quoteType:'MAINT',customerName:'全链路',lines:L})
+const lc=Mock.saveQuote({opportunityId:9201,quoteType:'MAINT',customerName:'全链路',lines:L})
 const e1=Mock.saveQuote({quoteNo:lc.data.quoteNo,rowVersion:lc.data.rowVersion,lines:[{...L[0],quantity:2}]})
 const i1=Mock.issueQuote(lc.data.quoteNo), a1=Mock.acceptQuote(lc.data.quoteNo), c1=Mock.contractQuote(lc.data.quoteNo)
 check('建→改→发→接受→转合同全 200', [lc.code,e1.code,i1.code,a1.code,c1.code].every(x=>x===200) && c1.data.status==='CONTRACTED')

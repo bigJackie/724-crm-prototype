@@ -63,18 +63,15 @@ export const MODULES = [
        曾经用 'opp' 导致 /opportunity 落到 catch-all 被重定向回线索池。 */
     key: 'opportunity',
     group: 'sales',
-    title: '商机与报价',
+    title: '商机',
     icon: 'TrendCharts',
-    desc: '商机阶段推进，报价单挂在商机上',
-    /* 报价单和商机放同一个模块两个页签：报价是商机的一个动作，
-       销售谈单时在两者之间来回，拆成两个一级菜单要多一次跳转。
-       「报价单」页签给跨商机的检索场景（客户要"上次那个价"时用得上）。 */
-    tabs: [
-      { key: 'list', label: '商机列表', view: 'OpportunityList' },
-      /* 「报价单」已从占位页转成真列表（跨商机检索），phase 随之去掉。
-         编辑/详情页仍未排期，走 /quote/:id 的详情路由回落占位。 */
-      { key: 'quotes', label: '报价单', view: 'QuoteList' },
-    ],
+    desc: '商机阶段推进与跟进',
+    tabs: [{ key: 'list', label: '商机列表', view: 'OpportunityList' }],
+  },
+  {
+    key: 'quotes', group: 'sales', title: '报价单', icon: 'Document',
+    desc: '服务报价单、客户反馈与报价预览', ownHead: true,
+    tabs: [{ key: 'list', label: '报价单列表', view: 'QuoteList' }],
   },
   {
     /* 报价的配置中心：费率矩阵与维修报价代码是「定价格」的地方，
@@ -141,13 +138,11 @@ export const MODULE_MAP = Object.fromEntries(MODULES.map((m) => [m.key, m]))
 export const DETAIL_ROUTES = [
   { key: 'lead-detail', path: '/lead/:id', view: 'LeadDetail', title: '线索档案', moduleKey: 'lead', tab: 'pool' },
   { key: 'opp-detail', path: '/opportunity/:id', view: 'OpportunityDetail', title: '商机详情', moduleKey: 'opportunity', tab: 'list' },
-  /* 报价单详情/编辑：视图还没写，router 会自动回落到 Placeholder —— 这是预期，
-     先把路由占住，列表里的「查看 / 新建」才能点得通。
-     /quote/new 也命中这条（id='new'），新建与编辑共用同一个入口。 */
-  { key: 'quote-detail', path: '/quote/:id', view: 'QuoteEdit', title: '报价单', moduleKey: 'opportunity', tab: 'quotes' },
+  /* 报价单独立入口；新建与编辑共用 /quote/:id，修订引用用 主单号~vN 定位。 */
+  { key: 'quote-detail', path: '/quote/:id', view: 'QuoteEdit', title: '报价单', moduleKey: 'quotes', tab: 'list' },
   /* 客户交付件的预览/打印版：和编辑页同一个单据，两条独立路由
      （/quote/:id 只有两段，匹配不到这个三段路径，注册顺序无所谓）。 */
-  { key: 'quote-preview', path: '/quote/:id/preview', view: 'QuotePreview', title: '报价单预览', moduleKey: 'opportunity', tab: 'quotes' },
+  { key: 'quote-preview', path: '/quote/:id/preview', view: 'QuotePreview', title: '报价单预览', moduleKey: 'quotes', tab: 'list' },
   /* 客户档案的宿主模块是「客户」。路径里放客户编码而不是 MES 内部 id，
      URL 能直接看出是哪家客户，分享给同事也认得出；
      参数名仍叫 :id —— App.vue 的面包屑靠 route.params.id 判断「这是详情页」。 */

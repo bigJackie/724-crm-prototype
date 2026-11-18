@@ -1,0 +1,242 @@
+[
+  {
+    "name": "GPU更换",
+    "occurrences": 8
+  },
+  {
+    "name": "PCBA更换",
+    "occurrences": 4
+  },
+  {
+    "name": "ECC报错",
+    "occurrences": 8
+  },
+  {
+    "name": "NVLink报错",
+    "occurrences": 4
+  },
+  {
+    "name": "显卡不识别",
+    "occurrences": 4
+  },
+  {
+    "name": "诊断报错",
+    "occurrences": 4
+  },
+  {
+    "name": "显卡运行不稳定",
+    "occurrences": 4
+  },
+  {
+    "name": "显卡高温异常",
+    "occurrences": 4
+  },
+  {
+    "name": "连接器损坏",
+    "occurrences": 4
+  },
+  {
+    "name": "功耗异常",
+    "occurrences": 4
+  },
+  {
+    "name": "固件更新",
+    "occurrences": 4
+  },
+  {
+    "name": "不上电",
+    "occurrences": 4
+  },
+  {
+    "name": "连接器显卡不识别",
+    "occurrences": 4
+  },
+  {
+    "name": "显卡识别不稳定",
+    "occurrences": 4
+  },
+  {
+    "name": "HMC卡故障",
+    "occurrences": 3
+  },
+  {
+    "name": "BMC无法读取",
+    "occurrences": 3
+  },
+  {
+    "name": "NVLink连接故障",
+    "occurrences": 4
+  },
+  {
+    "name": "NVSwitch报错",
+    "occurrences": 4
+  },
+  {
+    "name": "PCIe总线异常",
+    "occurrences": 4
+  },
+  {
+    "name": "软件调试",
+    "occurrences": 4
+  },
+  {
+    "name": "固件调试",
+    "occurrences": 4
+  },
+  {
+    "name": "主板故障",
+    "occurrences": 4
+  },
+  {
+    "name": "数据交换板故障",
+    "occurrences": 4
+  },
+  {
+    "name": "PCIe扩展卡",
+    "occurrences": 4
+  },
+  {
+    "name": "IB网卡背板",
+    "occurrences": 4
+  },
+  {
+    "name": "风扇背板",
+    "occurrences": 4
+  },
+  {
+    "name": "Switch背板",
+    "occurrences": 4
+  },
+  {
+    "name": "中控背板",
+    "occurrences": 4
+  },
+  {
+    "name": "BMC连接板/异常",
+    "occurrences": 4
+  },
+  {
+    "name": "CPU针脚修复",
+    "occurrences": 4
+  },
+  {
+    "name": "CPU底座更换",
+    "occurrences": 4
+  },
+  {
+    "name": "CPU更换",
+    "occurrences": 3
+  },
+  {
+    "name": "电源控制开关/排线",
+    "occurrences": 4
+  },
+  {
+    "name": "电源",
+    "occurrences": 4
+  },
+  {
+    "name": "风扇",
+    "occurrences": 4
+  },
+  {
+    "name": "电源背板",
+    "occurrences": 4
+  },
+  {
+    "name": "更换芯片",
+    "occurrences": 2
+  },
+  {
+    "name": "散热器",
+    "occurrences": 3
+  },
+  {
+    "name": "综合故障(不包含核心损坏)",
+    "occurrences": 4
+  },
+  {
+    "name": "PCB板更换",
+    "occurrences": 4
+  },
+  {
+    "name": "软件或驱动问题",
+    "occurrences": 4
+  },
+  {
+    "name": "清灰/散热/综合保养",
+    "occurrences": 2
+  },
+  {
+    "name": "清灰散热",
+    "occurrences": 2
+  },
+  {
+    "name": "全类型故障",
+    "occurrences": 5
+  },
+  {
+    "name": "不识别掉卡",
+    "occurrences": 2
+  },
+  {
+    "name": "GPU核心更换",
+    "occurrences": 2
+  },
+  {
+    "name": "CPU单元修复",
+    "occurrences": 2
+  },
+  {
+    "name": "NVLink接口更换",
+    "occurrences": 4
+  },
+  {
+    "name": "ECC计数修复",
+    "occurrences": 2
+  },
+  {
+    "name": "液冷单元修复",
+    "occurrences": 4
+  },
+  {
+    "name": "单元不识别",
+    "occurrences": 2
+  },
+  {
+    "name": "NVLink链路缺失",
+    "occurrences": 2
+  },
+  {
+    "name": "通讯故障",
+    "occurrences": 2
+  },
+  {
+    "name": "电源无输出",
+    "occurrences": 2
+  },
+  {
+    "name": "散热组件故障",
+    "occurrences": 2
+  },
+  {
+    "name": "NVLink链路修复",
+    "occurrences": 2
+  },
+  {
+    "name": "power链路修复",
+    "occurrences": 2
+  },
+  {
+    "name": "液冷管路修复",
+    "occurrences": 2
+  },
+  {
+    "name": "ComputerTray",
+    "occurrences": 2
+  },
+  {
+    "name": "NVLink",
+    "occurrences": 2
+  }
+]

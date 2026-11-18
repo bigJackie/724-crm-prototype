@@ -1,7 +1,7 @@
 <template>
   <div class="template-editor">
     <el-form label-width="84px" label-position="left">
-      <el-form-item label="标题"><el-input v-model="template.title" :disabled="disabled" /></el-form-item>
+      <el-form-item label="标题" required :error="!String(template.title || '').trim() ? '请输入标题' : ''"><el-input v-model="template.title" :disabled="disabled" /></el-form-item>
       <el-form-item v-if="kind === 'service'" label="服务定位"><el-input v-model="template.positioning" type="textarea" :autosize="{minRows:2,maxRows:5}" :disabled="disabled" /></el-form-item>
     </el-form>
     <div class="column-editor">

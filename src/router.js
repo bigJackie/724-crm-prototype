@@ -48,6 +48,10 @@ const router = createRouter({
    这里按模块拦截 —— 详情页继承宿主模块的权限（/lead/:id 属于 lead）。
    注意：这里只挡界面，真正的数据拦截在 mock 层的 scopeFilter 与 getLead。 */
 router.beforeEach((to) => {
+  if (to.path === '/opportunity' && to.query.tab === 'quotes') {
+    const {tab, ...query} = to.query
+    return {path:'/quotes',query,replace:true}
+  }
   const moduleKey = to.meta && to.meta.moduleKey
   if (!moduleKey) return true
   const role = (Mock.crmMe().data || {}).role

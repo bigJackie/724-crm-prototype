@@ -12,7 +12,7 @@ const stored=()=>JSON.stringify(JSON.parse(memory.get(key)||'{}'))
 const enums=()=>Mock.quoteEnums().data
 check('B200 维修预览去除重复系列',()=>{
  assert.equal(modelPartOf(enums().allModels.find(m=>m.model_code==='B200')),'200')
- assert.equal(Mock.previewRepairCode({scope:'MODEL',modelCode:'B200'}).data.repairCode,'AXNV-B-200-0001')
+ assert.equal(Mock.previewRepairCode({scope:'MODEL',modelCode:'B200'}).data.repairCode,'AXNV-B-200-001')
 })
 // 模拟旧版磁盘快照，下一次 Mock 写入会 reload；不修改业务内存集合。
 assert.equal(Mock.saveQuotePolicy({defaultCoef:100,markupTiers:[110]}).code,200)
@@ -20,7 +20,7 @@ const fixture=JSON.parse(memory.get(key))
 fixture.QUOTE_REPAIR_CODES.push({id:9999,repair_code:'AXNV-B-B200-0020',scope:'MODEL',model_code:'B200',status:'ENABLED',effective_at:'2026-01-01 00:00:00'})
 memory.set(key,JSON.stringify(fixture))
 assert.equal(Mock.saveQuotePolicy({defaultCoef:100,markupTiers:[110]}).code,200)
-check('旧号段流水延续为示例 0021',()=>assert.equal(Mock.previewRepairCode({scope:'MODEL',modelCode:'B200'}).data.repairCode,'AXNV-B-200-0021'))
+check('旧号段流水延续为示例 021',()=>assert.equal(Mock.previewRepairCode({scope:'MODEL',modelCode:'B200'}).data.repairCode,'AXNV-B-200-021'))
 const created=Mock.saveQuoteModel({seriesFamily:'Z',modelPart:'900',modelName:'新型号回归',modelCode:'不能人工改成这个'})
 check('新增型号码由系列型号生成',()=>{assert.equal(created.code,200);assert.equal(created.data.model_code,'Z900')})
 check('启用型号禁止修改和删除且记录不变',()=>{
@@ -58,8 +58,10 @@ check('年限区间可增加并出现在矩阵与枚举',()=>{
  assert.ok(enums().rateAxis.ageBands.some(row=>row.code==='AGE_6_8'))
  assert.ok(Mock.listRateMatrix({}).data.cells.some(row=>row.ageBand==='AGE_6_8'))
 })
-check('新增年限配费率后贯通实际取价',()=>{
- assert.equal(Mock.saveRateCell({modelId:0,ageBand:'AGE_6_8',levelCode:'STANDARD',priceMode:'RATE_OF_LIST',rateE6:10000,effectiveAt:'2026-10-30 00:00:00'}).code,200)
+check('新增年限自动继承默认费率并贯通实际取价',()=>{
+ const cell=Mock.listRateMatrix({}).data.cells.find(c=>c.modelId===0&&c.ageBand==='AGE_6_8'&&c.levelCode==='STANDARD')
+ assert.equal(cell.effective.rate_e6,15000)
+ assert.equal(cell.effective.auto_default,true)
  const priced=Mock.priceQuoteLines({quoteType:'MAINT',lines:[{lineType:'MAINT_SERVICE',modelCode:'H100',levelCode:'STANDARD',serviceYears:6,quantity:1,coefficient:100}]})
  assert.equal(priced.code,200);assert.equal(priced.data.lines[0].ageBand,'AGE_6_8')
 })
@@ -88,7 +90,7 @@ check('验机列宽超范围拒绝且不改原记录',()=>{
  const bad=structuredClone(inspection);bad.columns[0].width=4;const before=stored()
  assert.notEqual(Mock.saveQuoteAppendix({inspectionTemplate:bad,inspectionStandard:bad.items}).code,200);assert.equal(stored(),before)
 })
-const quote=Mock.saveQuote({quoteType:'MAINT',customerName:'附页冻结回归',lines:[{lineType:'MAINT_SERVICE',modelCode:'H100',levelCode:'STANDARD',serviceYears:1,quantity:1,coefficient:100}]})
+const quote=Mock.saveQuote({opportunityId:9201,quoteType:'MAINT',customerName:'附页冻结回归',lines:[{lineType:'MAINT_SERVICE',modelCode:'H100',levelCode:'STANDARD',serviceYears:1,quantity:1,coefficient:100}]})
 assert.equal(quote.code,200)
 check('发出时冻结完整动态附页',()=>{
  assert.equal(Mock.issueQuote(quote.data.quoteNo).code,200)

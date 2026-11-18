@@ -50,6 +50,7 @@ export const MODULE_ROLES = {
   /* 助理要能进：报价单是助理在录（建单、录明细、整理附件），
      但不给他赢单/丢单这类动作 —— 那些由 CAP_ROLES 控制，跟模块可见性是两件事。
      只给入口，不等于给权限。 */
+  quotes: ['SUPER_ADMIN', 'SALES', 'SALES_DIRECTOR', 'BIZ_MANAGER', 'ASSISTANT', 'MARKET_ADMIN'],
   opportunity: ['SUPER_ADMIN', 'SALES', 'SALES_DIRECTOR', 'BIZ_MANAGER', 'ASSISTANT'],
   /* 报表：市场部负责人看渠道与处理进度，销售负责人看团队转化，管理层看经营指标 */
   report: ['SUPER_ADMIN', 'MARKET_ADMIN', 'SALES_DIRECTOR', 'BOSS'],
@@ -113,6 +114,7 @@ export const CAP_ROLES = {
   'quote.view': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT', 'MARKET_ADMIN', 'BIZ_MANAGER'],
   'quote.create': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'],
   'quote.edit': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'],
+  'quote.revise': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],
   'quote.issue': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],
   'quote.delete': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],
   /* 客户反馈三件事（接受 / 拒绝 / 转合同）一起给：都是「把客户答复落到单子上」，

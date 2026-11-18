@@ -11,15 +11,15 @@ const check=(label,fn)=>{fn();pass++;console.log('PASS '+label)}
 const now=beijingTime(new Date())
 const base={createNew:true,scope:'ALL',faultSymptom:'回归验证故障',workDaysMin:1,workDaysMax:3,effectiveAt:'2026-01-01 00:00:00'}
 const preview=Mock.previewRepairCode({scope:'ALL'})
-check('通用编号按 ALL 四位流水且预览不占号',()=>{
- assert.equal(preview.data.repairCode,'AXNV-ALL-0001')
+check('通用编号按 ALL 三位流水且预览不占号',()=>{
+ assert.equal(preview.data.repairCode,'AXNV-ALL-001')
  assert.equal(Mock.previewRepairCode({scope:'ALL'}).data.repairCode,preview.data.repairCode)
 })
 const first=Mock.saveRepairCode({...base,repairCode:preview.data.repairCode})
 const second=Mock.saveRepairCode({...base,repairCode:preview.data.repairCode})
 check('并发旧预览在写入口重算号码且默认一千元',()=>{
  assert.equal(first.code,200);assert.equal(second.code,200)
- assert.equal(first.data.repair_code,'AXNV-ALL-0001');assert.equal(second.data.repair_code,'AXNV-ALL-0002')
+ assert.equal(first.data.repair_code,'AXNV-ALL-001');assert.equal(second.data.repair_code,'AXNV-ALL-002')
  assert.equal(first.data.std_price_fen,100000)
 })
 check('维修时限必填、整数、范围与先后顺序',()=>{
@@ -27,7 +27,7 @@ check('维修时限必填、整数、范围与先后顺序',()=>{
 })
 const model=Mock.quoteEnums().data.allModels.find(row=>row.status==='ENABLED')
 const scoped=Mock.saveRepairCode({...base,scope:'MODEL',modelCode:model.model_code})
-check('指定型号按系列和型号自动编号',()=>{assert.equal(scoped.code,200);assert.equal(scoped.data.repair_code,`AXNV-${model.series_family}-${model.model_part}-0001`)})
+check('指定型号按系列和型号自动编号',()=>{assert.equal(scoped.code,200);assert.equal(scoped.data.repair_code,`AXNV-${model.series_family}-${model.model_part}-001`)})
 check('不可复制到自己且不改变数据',()=>{
  const snapshot=JSON.stringify(Mock.listRepairCodes().rows)
  assert.equal(Mock.saveRepairCodeCopy({sourceId:scoped.data.id,targetModelCode:model.model_code}).field,'modelCode')
@@ -37,7 +37,7 @@ check('不可复制到自己且不改变数据',()=>{
 const target=Mock.quoteEnums().data.allModels.find(row=>row.status==='ENABLED'&&row.model_code!==model.model_code)
 const copied=Mock.saveRepairCodeCopy({sourceId:scoped.data.id,targetModelCode:target.model_code,effectiveAt:now})
 check('复制到其他型号保留时限与报价并生成新号',()=>{
- assert.equal(copied.code,200);assert.equal(copied.data.repair_code,`AXNV-${target.series_family}-${target.model_part}-0001`)
+ assert.equal(copied.code,200);assert.equal(copied.data.repair_code,`AXNV-${target.series_family}-${target.model_part}-001`)
  assert.equal(copied.data.std_price_fen,scoped.data.std_price_fen)
  assert.equal(copied.data.work_days_min,1);assert.equal(copied.data.work_days_max,3)
 })
@@ -46,7 +46,7 @@ const secondVersion=Mock.saveRepairCode({...base,createNew:false,repairCode:firs
 assert.equal(secondVersion.code,200)
 assert.equal(secondVersion.data.status,'DISABLED')
 assert.equal(Mock.setRepairCodeStatus({repairCode:first.data.repair_code,status:'ENABLED'}).code,200)
-const quote=Mock.saveQuote({quoteType:'REPAIR',customerName:'维修快照回归',lines:[{lineType:'REPAIR_ITEM',repairCode:first.data.repair_code,quantity:1,coefficient:100}]})
+const quote=Mock.saveQuote({opportunityId:9201,quoteType:'REPAIR',customerName:'维修快照回归',lines:[{lineType:'REPAIR_ITEM',repairCode:first.data.repair_code,quantity:1,coefficient:100}]})
 check('新编号贯通维修报价取价与发出',()=>{assert.equal(quote.code,200);assert.equal(quote.data.amountInclTaxFen,100000);assert.equal(Mock.issueQuote(quote.data.quoteNo).code,200)})
 const snapshot=JSON.stringify(Mock.getQuote(quote.data.quoteNo).data.lines)
 setCurrentUserId(1005)
@@ -66,7 +66,7 @@ check('销售负责人可软删除，保留已发报价快照',()=>{
 check('管理员可删除且删除后流水不复用',()=>{
  assert.equal(Mock.setRepairCodeStatus({repairCode:second.data.repair_code,status:'DISABLED',reason:'回归删除前停用'}).code,200)
  assert.equal(Mock.deleteRepairCode({repairCode:second.data.repair_code}).code,200)
- assert.equal(Mock.previewRepairCode({scope:'ALL'}).data.repairCode,'AXNV-ALL-0003')
+ assert.equal(Mock.previewRepairCode({scope:'ALL'}).data.repairCode,'AXNV-ALL-003')
 })
 const legacy=Mock.listRepairCodes().rows.find(row=>/^AXNV-[A-Z0-9]+-[A-Z0-9]+-\d{4}$/.test(row.repair_code)&&row.scope!=='MODEL')
 check('历史旧格式代码仍可追加版本',()=>{
@@ -77,5 +77,13 @@ check('历史旧格式代码仍可追加版本',()=>{
 check('导出表头、范围、状态为中文，报价金额转元',()=>{
  const exported=repairExportRows([scoped.data,copied.data])
  assert.equal(exported[0][0],'报价代码');assert.equal(exported[1][1],'指定型号');assert.equal(exported[1][7],1000);assert.equal(exported[1][9],'启用')
+})
+check('历史四位流水达到999时不重用编号且写入失败不改数据',()=>{
+ const key=`crm-mock:v${Mock.storageVersion}:crm`,data=JSON.parse(mem.get(key))
+ data.QUOTE_REPAIR_CODES.push({...data.QUOTE_REPAIR_CODES[0],id:999999,repair_code:'AXNV-ALL-0999',status:'DELETED'})
+ mem.set(key,JSON.stringify(data));Mock.saveQuotePolicy({defaultCoef:100})
+ const before=mem.get(key)
+ assert.match(Mock.previewRepairCode({scope:'ALL'}).msg,/三位流水已用尽/)
+ assert.notEqual(Mock.saveRepairCode(base).code,200);assert.equal(mem.get(key),before)
 })
 console.log(`PASS ${pass}/${pass}：维修代码、权限、复制、取价与导出`)

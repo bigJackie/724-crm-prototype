@@ -1,597 +1,143 @@
 <template>
-  <div class="pv">
-    <!-- 载入失败：与商机详情同口径，权限问题单独说，不并进「不存在」 -->
-    <el-card v-if="loadError" shadow="never" data-guide="preview-error">
-      <el-result
-        v-if="loadError.code === 403 || loadError.code === 401"
-        icon="info"
-        title="无权查看该报价单"
-        :sub-title="loadError.msg"
-      >
-        <template #extra>
-          <el-button type="primary" @click="goList">返回报价单列表</el-button>
-        </template>
-      </el-result>
-      <el-empty v-else :description="loadError.msg">
-        <el-button @click="goList">返回报价单列表</el-button>
-      </el-empty>
-    </el-card>
-
+  <div class="quote-preview">
+    <el-card v-if="loadError"><el-empty :description="loadError.msg"><el-button @click="goList">返回报价单列表</el-button></el-empty></el-card>
     <template v-else-if="q">
-      <!-- 屏幕工具条：只在屏幕上有，打印时连它一起消失（.no-print） -->
-      <div class="pv-bar no-print" data-guide="preview-bar">
-        <div class="pv-bar__left">
-          <QuoteStatusTag :status="q.status" :label="statusLabel" />
-          <span class="pv-bar__kv">
-            <span class="pv-bar__k">含税合计</span>
-            <b class="pv-bar__v">{{ fenToYuanText(q.amountInclTaxFen) }}</b>
-          </span>
-          <span class="pv-bar__kv muted">
-            未税 {{ fenToYuanText(q.amountExclTaxFen) }} + 税额 {{ fenToYuanText(q.taxFen) }}
-          </span>
-          <span v-if="priceAsOf" class="pv-bar__kv muted">取价时点 {{ priceAsOf }}</span>
+      <div class="page-head no-print"><div><h2>报价单预览 · {{ q.quoteNo }} · v{{ q.revisionNo }}</h2></div><div class="preview-actions"><el-button @click="goList">返回列表</el-button><el-button v-if="editable" @click="goDoc">编辑</el-button><el-button v-if="editable && can('quote.issue')" type="primary" @click="issue">发出报价</el-button><el-button type="primary" :icon="Printer" @click="doPrint">打印 / 导出 PDF</el-button><el-button v-if="versions.length>1" @click="openCompare">版本对比</el-button><div class="version-picker"><span>版本</span><el-select :model-value="q.revisionRef" aria-label="选择报价版本" popper-class="quote-version-dropdown" @change="openVersion"><el-option v-for="version in versions" :key="version.revisionId" :value="version.revisionRef" :label="`v${version.revisionNo} · ${enums.statuses?.find(s=>s.value===version.status)?.label || version.status}`"/></el-select></div></div></div>
+      <el-alert v-if="q.isHistorical" type="warning" :closable="false" class="no-print mb12" :title="`v${q.revisionNo} 历史版本，只读；内容与金额已定格。`"/><div class="preview-toolbar no-print" data-guide="preview-bar">
+        <div class="preview-metric metric-status"><span class="metric-label">单据状态</span><QuoteStatusTag :status="q.status" :label="statusLabel"/></div>
+        <div class="preview-metric metric-total"><span class="metric-label">含税合计</span><strong>{{ fenToYuanText(q.amountInclTaxFen) }}</strong></div>
+        <div class="preview-metric metric-tax"><span class="metric-label">价税分离</span><span>未税 <b>{{ fenToYuanText(q.amountExclTaxFen) }}</b></span><span>税额 <b>{{ fenToYuanText(q.taxFen) }}</b></span></div>
+        <div class="preview-metric metric-time"><span class="metric-label">取价时点</span><time>{{ priceAsOf }}</time></div>
+      </div><div class="attachment-toolbar no-print"><el-checkbox v-model="withAttach">打印含附页（{{ isMaint?'SLA + ':'' }}验机标准）</el-checkbox></div>
+      <div class="paper-label no-print"><el-tag size="small">客户页</el-tag> 客户交付件 —— {{ docTitle }}</div>
+      <div class="sheet-scroll"><div class="sh-root sh-print-area">
+        <div class="sh-paper" data-guide="preview-paper">
+          <div class="sh-brand-row"><img class="quote-logo" src="/images/quote-logo.png" alt="安芯724"/><span class="sh-quote-no">报价单号 {{ q.quoteNo }} · v{{ q.revisionNo }}</span></div>
+          <h1 class="sh-doc-title">{{ docTitle }}</h1><hr class="sh-doc-rule"/>
+          <dl class="sh-kv"><div class="sh-kv-item"><dt>客户名称</dt><dd>{{ q.customerName || '〔待填〕' }}</dd></div><div class="sh-kv-item"><dt>联系人</dt><dd>{{ q.contactName || '—' }}</dd></div><div class="sh-kv-item"><dt>项目名称</dt><dd>{{ q.projectName || '—' }}</dd></div><div class="sh-kv-item"><dt>电话</dt><dd>{{ q.contactPhone || '—' }}</dd></div></dl>
+          <table class="sh-t sh-t-flush" :class="{'sh-t-compact':!isMaint}"><caption class="sh-sr-only">{{ isMaint?'维保服务明细':'维修服务明细（按单点故障）' }}</caption><colgroup><col v-for="c in columns" :key="c.key" :style="{width:columnWidth(c,columns)}"/></colgroup><thead><tr><th v-for="c in columns" :key="c.key">{{ c.label }}</th></tr></thead><tbody><tr v-for="line in lines" :key="line.lineNo"><td v-for="c in columns" :key="c.key" :class="c.cls">{{ cell(line,c.key) }}</td></tr></tbody></table>
+          <div class="sh-sum-row"><span class="sh-sum-amount">合计金额（含税）：<b>{{ fenToYuanText(q.amountInclTaxFen) }}</b></span><span>税率：{{ rateText }}</span></div>
+          <p class="sh-legend">有效期：{{ q.validFrom }} 至 {{ q.validTo }}</p>
+          <p v-if="q.remark" class="sh-legend">备注：{{ q.remark }}</p>
+          <footer class="sh-doc-foot"><div class="sh-foot-cn">{{ supplier.name_cn }}</div><div class="sh-foot-en">{{ supplier.name_en }}</div><div>{{ supplier.address }}　客服电话 {{ supplier.phone }}</div></footer>
         </div>
-        <div class="pv-bar__right">
-          <el-button @click="goDoc">返回报价单</el-button>
-          <el-button type="primary" :icon="Printer" @click="doPrint">打印 / 另存 PDF</el-button>
+        <div v-if="withAttach && (appendixServices.length || inspectionStandard.length)" class="sh-paper appendix-paper">
+          <div class="sh-brand-row"><img class="quote-logo" src="/images/quote-logo.png" alt="安芯724"/></div><h1 class="sh-doc-title">{{ isMaint?'整机维保服务内容（SLA）及':'' }}验机标准</h1><hr class="sh-doc-rule"/>
+          <div v-if="legacyAppendix" class="appendix-notice">旧报价没有附页快照，以下仅为当前配置参考。</div>
+          <section v-for="(group,index) in appendixServices" :key="group.levelCode" class="appendix-section"><h2 class="sh-sec-title">{{ sectionTitle(group.title,index) }}</h2><p v-if="group.positioning" class="sh-sec-hint">{{ group.positioning }}</p><table class="sh-t"><colgroup><col v-for="(column,i) in group.columns" :key="column.key" :style="{width:columnPercent(group.columns)[i]}"/></colgroup><thead><tr><th v-for="column in group.columns" :key="column.key">{{ column.label }}</th></tr></thead><tbody><tr v-for="(item,i) in group.items" :key="i"><td v-for="column in group.columns" :key="column.key">{{ item[column.key] }}</td></tr></tbody></table></section>
+          <section v-if="inspectionStandard.length" class="appendix-section"><h2 class="sh-sec-title">{{ sectionTitle(inspectionSchema.title,appendixServices.length) }}</h2><table class="sh-t"><colgroup><col v-for="(column,i) in inspectionSchema.columns" :key="column.key" :style="{width:columnPercent(inspectionSchema.columns)[i]}"/></colgroup><thead><tr><th v-for="column in inspectionSchema.columns" :key="column.key">{{ column.label }}</th></tr></thead><tbody><tr v-for="(item,i) in inspectionStandard" :key="i"><td v-for="column in inspectionSchema.columns" :key="column.key">{{ item[column.key] }}</td></tr></tbody></table></section>
+
         </div>
+      </div></div>
+      <div class="no-print mt16"><div class="paper-label"><el-tag type="warning" size="small">内部页</el-tag> 价格依据 —— 销售内部用，不随报价单发给客户</div>
+        <el-card shadow="never" class="basis-card"><template #header><b>标准单价 · 折扣 · 金额</b></template><div class="basis-summary"><div>折扣前标准合计<b>{{ fenToYuanText(q.standardAmountTotalFen) }}</b></div><div>整单最小折扣<b>{{ q.minCoefficientBp==null?'—':q.minCoefficientBp/100+'%' }} · 第 {{ q.minCoefficientLineNo || '—' }} 行</b></div><div>含税合计<b>{{ fenToYuanText(q.amountInclTaxFen) }}</b></div><div>取价时点<b>{{ priceAsOf }}</b></div></div>
+        <el-table highlight-current-row row-key="lineNo" :data="lines" size="small"><el-table-column prop="lineNo" label="行" width="48"/><el-table-column prop="modelCode" label="型号" width="85"/><el-table-column label="标准单价" min-width="110"><template #default="{row}">{{ fenToYuanText(row.unitPriceStdFen) }}</template></el-table-column><el-table-column label="折扣" width="68"><template #default="{row}">{{ row.coefficient }}%</template></el-table-column><el-table-column label="行金额" min-width="110"><template #default="{row}">{{ fenToYuanText(row.lineAmountFen) }}</template></el-table-column><el-table-column label="适用费率 / 价格来源" min-width="190"><template #default="{row}">{{ row.rateText || row.priceSourceType }}<div class="muted">来源 #{{ row.priceSourceRefId }} · {{ row.priceAsOfAt }}</div></template></el-table-column><el-table-column prop="discountReason" label="议价理由" min-width="120" show-overflow-tooltip/></el-table>
+        </el-card>
       </div>
+      <el-dialog append-to-body v-model="comparison.visible" title="修订版本对比" width="min(1040px,94vw)" class="no-print">
+        <div class="compare-selectors"><el-select v-model="comparison.fromRef" aria-label="对比原版本" @change="loadComparison"><el-option v-for="version in versions" :key="version.revisionRef" :label="`v${version.revisionNo}`" :value="version.revisionRef" :disabled="version.revisionRef===comparison.toRef"/></el-select><span>对比</span><el-select v-model="comparison.toRef" aria-label="对比目标版本" @change="loadComparison"><el-option v-for="version in versions" :key="version.revisionRef" :label="`v${version.revisionNo}`" :value="version.revisionRef" :disabled="version.revisionRef===comparison.fromRef"/></el-select><span class="muted">{{ comparison.rows.length }} 处变化</span></div>
+        <el-alert v-if="comparison.error" :title="comparison.error" type="error" :closable="false"/>
+        <el-table v-else highlight-current-row row-key="id" :data="comparison.rows.slice((comparison.page-1)*10,comparison.page*10)" :max-height="440" empty-text="两个版本的报价内容一致" class="grouped-comparison">
+          <el-table-column label="变更对象" min-width="180"><template #default="{row}"><b>{{ row.label }}</b><div class="muted compare-context">{{ row.context }}</div></template></el-table-column>
+          <el-table-column label="具体变化" min-width="500"><template #default="{row}">
+            <template v-if="!row.appendix"><div v-for="change in visibleChanges(row)" :key="change.id" class="change-line"><span class="change-label">{{ change.item }}</span><span class="old-value">{{ change.before }}</span><span class="change-arrow">→</span><strong class="new-value">{{ change.after }}</strong></div></template>
+            <div v-else class="appendix-change-summary">{{ row.changes.some(change=>change.kind==='无法对比')?'缺少历史快照，无法准确对比':'附页内容已调整' }}</div>
+            <el-button v-if="row.appendix || secondaryChanges(row).length" link type="primary" @click="row.expanded=!row.expanded">{{ row.expanded?'收起详细变化':row.appendix?'查看具体变化':`其他 ${secondaryChanges(row).length} 项变化` }}</el-button>
+            <div v-if="row.expanded" class="expanded-changes"><div v-for="change in row.appendix?row.changes:secondaryChanges(row)" :key="change.id" class="expanded-change"><b>{{ change.item }}</b><div class="compare-pair"><div><small>{{ compareVersionLabel(comparison.fromRef) }}</small><div class="compare-value compare-before">{{ change.before }}</div></div><div><small>{{ compareVersionLabel(comparison.toRef) }}</small><div class="compare-value compare-after">{{ change.after }}</div></div></div></div></div>
+          </template></el-table-column>
+        </el-table>
+        <el-pagination v-if="comparison.rows.length" v-model:current-page="comparison.page" :page-size="10" :total="comparison.rows.length" layout="total, prev, pager, next" class="mt12"/>
+        <div class="muted mt12">按已保存内容对比，明细按行号对应；草稿附页使用当前配置。</div>
+        <template #footer><el-button @click="comparison.visible=false">关闭</el-button></template>
+      </el-dialog>
 
-      <!-- 纸面：屏幕上模拟 A4 一页的宽度，打印时铺满并去掉阴影 -->
-      <div class="paper" data-guide="preview-paper">
-        <header class="doc-head">
-          <div class="doc-head__brand">{{ supplier.name_cn }}</div>
-          <h1 class="doc-head__title">{{ docTitle }}</h1>
-          <div class="doc-head__meta">
-            <span>报价单号：<b class="mono">{{ q.quoteNo }}</b></span>
-            <span>有效期：{{ q.validFrom || '—' }} 至 {{ q.validTo || '—' }}</span>
-          </div>
-        </header>
-
-        <!-- 空字段整段不渲染：客户件上印三个「—」会让人以为这家公司连联系人都没填 -->
-        <section class="doc-cust">
-          <div class="doc-cust__item"><span class="k">客户</span><span class="v">{{ q.customerName || '—' }}</span></div>
-          <div v-if="q.contactName" class="doc-cust__item"><span class="k">联系人</span><span class="v">{{ q.contactName }}</span></div>
-          <div v-if="q.contactPhone" class="doc-cust__item"><span class="k">电话</span><span class="v">{{ q.contactPhone }}</span></div>
-        </section>
-
-        <table class="doc-table">
-          <colgroup>
-            <col class="c-no" />
-            <col class="c-item" />
-            <col class="c-model" />
-            <col v-if="isMaint" class="c-years" />
-            <col class="c-qty" />
-            <col class="c-unit" />
-            <col class="c-amt" />
-            <col v-if="hasAnyRemark" class="c-remark" />
-          </colgroup>
-          <thead>
-            <tr>
-              <th>序号</th>
-              <th>项目</th>
-              <th>型号</th>
-              <th v-if="isMaint">使用年限</th>
-              <th>数量</th>
-              <!-- 计价单位写死在表头：客户会先拿「单价 × 数量」去对金额，
-                   维保还要再乘年限，不写明单位就会被当成算错 -->
-              <th class="num">{{ isMaint ? '单价（折后 / 台·年）' : '单价（折后 / 次）' }}</th>
-              <th class="num">金额</th>
-              <th v-if="hasAnyRemark">备注</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(l, i) in lines" :key="l.lineNo || i">
-              <td class="center">{{ i + 1 }}</td>
-              <td>{{ itemName(l) }}</td>
-              <td>{{ l.modelCode || '—' }}</td>
-              <td v-if="isMaint" class="center">{{ l.serviceYears ? `${l.serviceYears} 年` : '—' }}</td>
-              <td class="center">{{ l.quantity }}</td>
-              <td class="num">{{ fenToYuanText(l.unitPriceFinalFen) }}</td>
-              <td class="num">{{ fenToYuanText(l.lineAmountFen) }}</td>
-              <td v-if="hasAnyRemark" class="remark">{{ l.remark || '' }}</td>
-            </tr>
-            <tr v-if="!lines.length">
-              <td :colspan="emptyColspan" class="center empty">本报价单没有明细行</td>
-            </tr>
-          </tbody>
-        </table>
-
-        <!-- 口径说明：客户第一眼看税额，不写清楚「含税」会被追问 -->
-        <div class="taxnote">
-          {{ isMaint
-            ? '单价为每台每年的含税价；金额 = 单价 × 使用年限 × 数量。'
-            : '单价为每次的含税价；金额 = 单价 × 数量。' }}
-          未税金额与税额按 {{ rateText }} 从含税价倒拆。
-        </div>
-
-        <section class="doc-sum">
-          <div class="doc-sum__row">
-            <span>标准合计（折扣前）</span>
-            <span class="num">{{ fenToYuanText(q.standardAmountTotalFen) }}</span>
-          </div>
-          <div class="doc-sum__row">
-            <span>优惠金额</span>
-            <span class="num">{{ fenToYuanText(discountAmountFen) }}</span>
-          </div>
-          <div class="doc-sum__row">
-            <span>未税金额</span>
-            <span class="num">{{ fenToYuanText(q.amountExclTaxFen) }}</span>
-          </div>
-          <div class="doc-sum__row">
-            <span>税额（{{ rateText }}）</span>
-            <span class="num">{{ fenToYuanText(q.taxFen) }}</span>
-          </div>
-          <div class="doc-sum__row doc-sum__row--total">
-            <span>含税合计</span>
-            <span class="num total">{{ fenToYuanText(q.amountInclTaxFen) }}</span>
-          </div>
-        </section>
-
-        <section v-if="q.remark" class="doc-remark">
-          <span class="k">备注</span><span class="v">{{ q.remark }}</span>
-        </section>
-
-        <footer class="doc-foot">
-          <div class="doc-foot__valid">本报价有效期至 {{ q.validTo || '—' }}，逾期需重新确认。</div>
-          <!-- 供方信息目前没有配置来源，宁可只印公司名 + 盖章处，
-               也不要用三个「—」凑一行（客户会读成「这公司没填联系方式」） -->
-          <div class="doc-foot__supplier">
-            <span>供方：{{ supplier.name_cn }}<template v-if="supplier.address"> · {{ supplier.address }}</template><template v-if="supplier.phone"> · {{ supplier.phone }}</template></span>
-            <span class="doc-foot__stamp">（盖章处）</span>
-          </div>
-        </footer>
-      </div>
-      <div v-if="appendixServices.length || inspectionStandard.length" class="paper appendix-paper">
-        <header class="doc-head"><div class="doc-head__brand">{{ supplier.name_cn }}</div><h1 class="doc-head__title">服务内容与验机标准</h1><div class="appendix-notice">{{ appendixNotice }}</div></header>
-        <section v-for="group in appendixServices" :key="group.levelCode" class="appendix-section">
-          <h2>{{ group.title || levelName(group.levelCode) + '服务内容' }}</h2>
-          <p v-if="group.positioning">{{ group.positioning }}</p>
-          <table class="appendix-table"><colgroup><col v-for="(column,index) in group.columns" :key="column.key" :style="{ width: columnPercent(group.columns)[index] }" /></colgroup><thead><tr><th v-for="column in group.columns" :key="column.key">{{ column.label }}</th></tr></thead><tbody>
-            <tr v-for="(item,index) in group.items" :key="index"><td v-for="column in group.columns" :key="column.key">{{ item[column.key] }}</td></tr>
-          </tbody></table>
-        </section>
-        <section v-if="inspectionStandard.length" class="appendix-section"><h2>{{ inspectionSchema.title }}</h2><table class="appendix-table"><colgroup><col v-for="(column,index) in inspectionSchema.columns" :key="column.key" :style="{ width: columnPercent(inspectionSchema.columns)[index] }" /></colgroup><thead><tr><th v-for="column in inspectionSchema.columns" :key="column.key">{{ column.label }}</th></tr></thead><tbody>
-          <tr v-for="(item,index) in inspectionStandard" :key="index"><td v-for="column in inspectionSchema.columns" :key="column.key">{{ item[column.key] }}</td></tr>
-        </tbody></table></section>
-      </div>
     </template>
   </div>
 </template>
-
 <script setup>
-/* 报价单预览（客户交付件第 1 页）—— 客户真正拿到手的那张纸。
- *
- * 三条它必须守住的事：
- *  1. **金额全部来自后端**：明细单价/金额、五项合计都是 getQuote 的返回值，
- *     页面只做 /100 与格式化。预览和编辑页显示不同的钱，等于自己打自己。
- *  2. **价税分离必须露出来**：客户第一眼看税额，只给一个含税总数会被追问「税多少」。
- *  3. **口径要写明**：行金额是含税价，不标一句会被当成未税去对账。
- *
- * 打印走浏览器 ⌘P，不做 PDF 生成：这个原型里多一个 PDF 库只为了导出，
- * 不值得；用户要 PDF 时系统打印对话框里选「另存为 PDF」就行。
- */
-import { inspectionTemplate } from '@/lib/quote/templates'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import { Printer } from '@element-plus/icons-vue'
+import '@/styles/quote-sheet.css'
+import {computed,reactive,onMounted,onBeforeUnmount,ref} from 'vue'
+import {useRoute,useRouter} from 'vue-router'
+import {ElMessage,ElMessageBox} from 'element-plus'
+import {Printer} from '@element-plus/icons-vue'
 import Mock from '@/mock'
-import { fenToYuanText } from '@/quote-display'
+import {canCap} from '@/permissions'
+import {fenToYuanText} from '@/quote-display'
+import {inspectionTemplate} from '@/lib/quote/templates'
 import QuoteStatusTag from './components/QuoteStatusTag.vue'
-
-const route = useRoute()
-const router = useRouter()
-
-const q = ref(null)
-const loadError = ref(null)
-const enums = ref({ levels: [], repairCodes: [], statuses: [], caliber: null, serviceAppendix: [], inspectionStandard: [], appendixNotice: '' })
-const appendixData = computed(() => q.value?.appendixSnapshot || enums.value)
-const inspectionSchema = computed(() => appendixData.value.inspectionTemplate || inspectionTemplate({}, appendixData.value.inspectionStandard || []))
-const columnPercent = columns => { const total = columns.reduce((sum, col) => sum + Number(col.width), 0); return columns.map(col => `${Number(col.width) / total * 100}%`) }
-const appendixServices = computed(() => [...new Set(lines.value.map((line) => line.levelCode).filter(Boolean))]
-  .map((code) => (appendixData.value.serviceAppendix || []).find((group) => group.levelCode === code)).filter(Boolean))
-const inspectionStandard = computed(() => inspectionSchema.value.items || appendixData.value.inspectionStandard || [])
-const supplier = computed(() => q.value?.companySnapshot || (enums.value.companies?.list || []).find((x) => x.id === q.value?.companyId) || (enums.value.companies?.list || []).find((x) => x.id === enums.value.companies?.defaultId) || { name_cn: '服务主体待配置', address: '', phone: '' })
-const appendixNotice = computed(() => (enums.value.appendixNotice || '') + (q.value && q.value.status !== 'DRAFT' && !q.value.appendixSnapshot ? ' 旧报价没有附页快照，当前附页仅为配置参考。' : ''))
-const levelName = (code) => (enums.value.levels || []).find((item) => item.code === code)?.name || code
-
-const lines = computed(() => (q.value && q.value.lines) || [])
-/* 维修单没有「使用年限」概念（后端 REPAIR_ITEM 不存 serviceYears），整列不渲染 */
-const isMaint = computed(() => (q.value ? q.value.quoteType === 'MAINT' : true))
-
-const docTitle = computed(() => (isMaint.value ? '维保服务报价单' : '维修服务报价单'))
-
-/* 备注列只在「有任意一行写了备注」时渲染：整列为空还占宽度，会把金额列挤窄 */
-const hasAnyRemark = computed(() => lines.value.some((l) => String(l.remark || '').trim() !== ''))
-/* 空态跨列数：序号/项目/型号/(年限)/数量/单价/金额/(备注) */
-const emptyColspan = computed(() => {
-  let n = 6 // 序号 项目 型号 数量 单价 金额
-  if (isMaint.value) n += 1
-  if (hasAnyRemark.value) n += 1
-  return n
-})
-
-const statusLabel = computed(() => {
-  const hit = (enums.value.statuses || []).find((s) => s.value === (q.value && q.value.status))
-  return hit ? hit.label : (q.value && q.value.status) || ''
-})
-
-/* 税率：单据自己的 taxRateBp（客户看到的那份口径）。1% = 100bp，只是单位换算 */
-const rateText = computed(() => {
-  const bp = Number((q.value && q.value.taxRateBp) || 0)
-  return `${Number((bp / 100).toFixed(2))}%`
-})
-
-/* 优惠金额 = 标准合计 − 含税合计（两个都是后端值，同为含税口径）。
-   team-lead 裁决：**不再让后端存 discountAmountFen** —— 那会是第三个派生真相，
-   迟早和前两个对不上。所以这里保留这个减法，并明确它不是「重算业务金额」，
-   只是把同一口径的两个数相减展示。 */
-const discountAmountFen = computed(() => {
-  if (!q.value) return null
-  const std = Number(q.value.standardAmountTotalFen)
-  const incl = Number(q.value.amountInclTaxFen)
-  if (!Number.isFinite(std) || !Number.isFinite(incl)) return null
-  return std - incl
-})
-
-/* 取价时点：明细上带（priceAsOfAt），多行取最新那个 —— 客户不需要看每行的时点 */
-const priceAsOf = computed(() => {
-  const stamps = lines.value.map((l) => l.priceAsOfAt).filter(Boolean).sort()
-  return stamps.length ? stamps[stamps.length - 1] : ''
-})
-
-/* 项目列：维保行=档位名、备件行=备件服务、维修行=故障现象。
-   故障现象不在单据行上（落库只存 repairCode），从维修代码字典反查。 */
-function itemName(line) {
-  if (line.lineType === 'REPAIR_ITEM') {
-    const rc = (enums.value.repairCodes || []).find((c) => c.repairCode === line.repairCode)
-    return rc ? rc.faultSymptom : (line.repairCode || '—')
-  }
-  const lv = (enums.value.levels || []).find((l) => l.code === line.levelCode)
-  return lv ? lv.name : (line.levelCode || '—')
-}
-
-function load() {
-  const r = Mock.getQuote(String(route.params.id))
-  if (r.code !== 200) {
-    loadError.value = { code: r.code, msg: r.msg }
-    return
-  }
-  loadError.value = null
-  q.value = r.data
-}
-
-function doPrint() {
-  const logged = Mock.addQuoteExportLog(q.value.quoteNo)
-  if (logged.code !== 200) return
-  window.print()
-}
-
-function goList() {
-  router.push('/opportunity?tab=quotes')
-}
-
-/** 回到这张单的编辑/详情页（非草稿在那边是只读的） */
-function goDoc() {
-  router.push(`/quote/${route.params.id}`)
-}
-
-/* 打印时隐藏外壳（侧栏 / 顶栏 / 工具条）：这些是全局 DOM，只能靠 body 上的标记类来限定，
-   组件卸载时摘掉，避免影响其它页面的打印。 */
-onMounted(() => {
-  const r = Mock.quoteEnums()
-  if (r.code === 200) {
-    const d = r.data || {}
-    enums.value = {
-      levels: d.levels || [],
-      repairCodes: d.repairCodes || [],
-      statuses: d.statuses || [],
-      caliber: d.caliber || null,
-      serviceAppendix: d.serviceAppendix || [],
-      inspectionStandard: d.inspectionStandard || [],
-      inspectionTemplate: d.inspectionTemplate,
-      appendixNotice: d.appendixNotice || '',
-      companies: d.companies || { list: [], defaultId: '' },
-    }
-  }
-  load()
-  document.body.classList.add('quote-preview-mode')
-})
-
-onBeforeUnmount(() => {
-  document.body.classList.remove('quote-preview-mode')
-})
+const versions=ref([])
+const comparison=reactive({visible:false,fromRef:'',toRef:'',rows:[],error:'',page:1})
+const primaryChangeNames=new Set(['含税合计','型号','服务档位','维修代码','数量','服务年限','含税单价','税率','含税金额'])
+function visibleChanges(row){const primary=row.changes.filter(change=>primaryChangeNames.has(change.item));return primary.length?primary:row.changes}
+function secondaryChanges(row){const visible=new Set(visibleChanges(row).map(change=>change.id));return row.changes.filter(change=>!visible.has(change.id))}
+function compareVersionLabel(ref){return '版本 '+(ref.split('~')[1]||'-')}
+function loadComparison(){const result=Mock.compareQuoteVersions({fromRef:comparison.fromRef,toRef:comparison.toRef});comparison.rows=(result.data?.groups||[]).map(row=>({...row,expanded:false}));comparison.error=result.code===200?'':result.msg;comparison.page=1}
+function openCompare(){comparison.toRef=q.value.revisionRef;comparison.fromRef=(versions.value.find(version=>version.revisionNo<q.value.revisionNo)||versions.value.find(version=>version.revisionRef!==q.value.revisionRef))?.revisionRef||'';comparison.visible=true;loadComparison()}
+const route=useRoute(),router=useRouter(),q=ref(null),loadError=ref(null),enums=ref({}),withAttach=ref(true),basisOpen=ref([])
+const role=Mock.crmMe().data?.role,can=cap=>canCap(role,cap)
+const editable=computed(()=>!q.value?.isHistorical && q.value?.status==='DRAFT' && can('quote.edit'))
+const lines=computed(()=>q.value?.lines||[]),isMaint=computed(()=>q.value?.quoteType==='MAINT')
+const docTitle=computed(()=>isMaint.value?'安芯724维保服务方案报价单':'安芯724维修服务报价单')
+const statusLabel=computed(()=>enums.value.statuses?.find(s=>s.value===q.value?.status)?.label || q.value?.status)
+const priceAsOf=computed(()=>lines.value.map(l=>l.pricedAt || l.priceAsOfAt).filter(Boolean).sort().at(-1)||'—')
+const rateText=computed(()=>q.value?.taxRatesBp?.length>1?'多税率':Number(q.value?.taxRatesBp?.[0] ?? q.value?.taxRateBp ?? 600)/100+'%')
+const supplier=computed(()=>q.value?.companySnapshot || enums.value.companies?.list.find(c=>c.id===q.value?.companyId) || {name_cn:'服务主体待配置'})
+const appendixData=computed(()=>q.value?.appendixSnapshot||enums.value)
+const legacyAppendix=computed(()=>q.value?.status!=='DRAFT'&&!q.value?.appendixSnapshot)
+const appendixServices=computed(()=>isMaint.value?[...new Set(lines.value.map(l=>l.levelCode))].map(code=>appendixData.value.serviceAppendix?.find(group=>group.levelCode===code)).filter(Boolean):[])
+const inspectionSchema=computed(()=>appendixData.value.inspectionTemplate||inspectionTemplate({},appendixData.value.inspectionStandard||[]))
+const inspectionStandard=computed(()=>inspectionSchema.value.items||[])
+const columnPercent=columns=>{const total=columns.reduce((sum,c)=>sum+Number(c.width),0);return columns.map(c=>Number(c.width)/total*100+'%')}
+const sectionTitle=(title,index)=>['一','二','三','四','五','六','七','八','九','十'][index]+'、'+String(title||'').replace(/^\s*[一二三四五六七八九十百]+\s*[、.．]\s*/,'')
+const paperColumns=computed(()=>isMaint.value?[
+ {key:'lineNo',label:'序号',width:'8%',cls:'sh-ctr'},{key:'modelCode',label:'名称',width:'14%'},{key:'quantity',label:'数量',width:'8%',cls:'sh-ctr'},{key:'serviceYears',label:'年限',width:'8%',cls:'sh-ctr'},{key:'unitPriceFinalFen',label:'单价/年/台',width:'14%',cls:'sh-num'},{key:'lineAmountFen',label:'金额',width:'16%',cls:'sh-num'},{key:'remark',label:'备注',width:'32%'}]:[
+ {key:'lineNo',label:'序号',width:'4.5%',cls:'sh-ctr'},{key:'modelName',label:'型号',width:'11%',cls:'sh-ctr'},{key:'quantity',label:'数量',width:'6.5%',cls:'sh-ctr'},{key:'repairCode',label:'维修项目',width:'13%'},{key:'faultSymptom',label:'维修内容',width:'9.5%'},{key:'repairLeadtime',label:'维修时限',width:'8.5%',cls:'sh-ctr'},{key:'unitPriceFinalFen',label:'单价/次/台',width:'8.5%',cls:'sh-num'},{key:'lineAmountFen',label:'金额',width:'8.5%',cls:'sh-num'},{key:'serialNo',label:'序列号',width:'12%'},{key:'remark',label:'备注',width:'18%'}])
+const columns=computed(()=>{const cols=paperColumns.value.slice();if(q.value?.taxRatesBp?.length>1)cols.splice(cols.length-1,0,{key:'taxRateBp',label:'税率',width:'8%',cls:'sh-ctr'});return cols})
+const columnWidth=(column,cols)=>parseFloat(column.width)/cols.reduce((sum,c)=>sum+parseFloat(c.width),0)*100+'%'
+function openVersion(ref){router.push(`/quote/${ref}/preview`)}
+function cell(line,key){if(key==='taxRateBp')return Number(line.taxRateBp??q.value?.taxRateBp??600)/100+'%';if(['unitPriceFinalFen','lineAmountFen'].includes(key))return fenToYuanText(line[key]).replace(/^¥/,'');if(key==='repairLeadtime')return line[key]?line[key]+' 天':'—';if(key==='modelName')return line.modelName||line.modelCode||'—';return line[key]||'—'}
+function load(){const r=Mock.getQuote(String(route.params.id));if(r.code!==200){loadError.value={code:r.code,msg:r.msg};return}q.value=r.data;versions.value=Mock.listQuoteVersions(q.value.quoteNo).rows||[];loadError.value=null}
+function doPrint(){const r=Mock.addQuoteExportLog(q.value.revisionRef || q.value.quoteNo);if(r.code!==200)return ElMessage.error(r.msg);window.print()}
+async function issue(){try{await ElMessageBox.confirm('发出后本版报价金额和附页冻结，确认发出？','发出报价',{type:'warning',confirmButtonText:'确认发出',cancelButtonText:'取消'})}catch{return}const r=Mock.issueQuote(q.value.revisionRef || q.value.quoteNo);if(r.code!==200)return ElMessage.error(r.msg);ElMessage.success(r.msg);load()}
+function goList(){router.push('/quotes')}
+function goDoc(){router.push(`/quote/${q.value?.revisionRef || route.params.id}`)}
+onMounted(()=>{enums.value=Mock.quoteEnums().data||{};load();document.body.classList.add('quote-preview-mode')})
+onBeforeUnmount(()=>document.body.classList.remove('quote-preview-mode'))
 </script>
-
 <style scoped>
-.pv {
-  max-width: 940px;
-  margin: 0 auto;
-}
-/* ---------------- 屏幕工具条 ---------------- */
-.pv-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 12px 16px;
-  margin-bottom: 14px;
-  background: var(--c-card);
-  border-radius: var(--c-radius-sm);
-  box-shadow: var(--c-shadow-xs);
-}
-.pv-bar__left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.pv-bar__kv {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  font-size: 12.5px;
-}
-.pv-bar__k {
-  color: var(--c-muted);
-}
-.pv-bar__v {
-  font-size: 16px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.pv-bar__right {
-  display: flex;
-  gap: 8px;
-  flex: 0 0 auto;
-  white-space: nowrap;
-  /* 万一带宽不够换到第二行，也让按钮贴右，看起来是刻意的而不是被挤掉 */
-  margin-left: auto;
-}
-
-/* ---------------- 纸面 ---------------- */
-.paper {
-  background: var(--c-card);
-  border-radius: var(--c-radius);
-  box-shadow: var(--c-shadow);
-  padding: 44px 48px 36px;
-  color: var(--c-ink);
-}
-.appendix-paper { margin-top: 24px; break-before: page; page-break-before: always; }
-.appendix-notice { margin-top: 12px; padding: 8px 10px; border: 1px solid #d99b32; color: #855b14; background: #fff8e8; font-size: 12px; }
-.appendix-section { margin-top: 22px; }
-.appendix-section > p { white-space: pre-wrap; }
-.appendix-section h2 { margin: 0 0 8px; font-size: 15px; }
-.appendix-table { table-layout: fixed; overflow-wrap: anywhere; white-space: pre-wrap; width: 100%; border-collapse: collapse; font-size: 11px; }
-.appendix-table th, .appendix-table td { border: 1px solid #d8d8d8; padding: 6px; text-align: left; vertical-align: top; }
-.appendix-table th { background: #f4f5f7; }
-.doc-head {
-  border-bottom: 1.5px solid var(--c-ink);
-  padding-bottom: 12px;
-  margin-bottom: 16px;
-}
-.doc-head__brand {
-  font-size: 12.5px;
-  letter-spacing: 0.04em;
-  color: var(--c-muted);
-}
-.doc-head__title {
-  margin: 6px 0 10px;
-  font-size: 22px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-.doc-head__meta {
-  display: flex;
-  gap: 28px;
-  flex-wrap: wrap;
-  font-size: 12.5px;
-  color: var(--c-ink-2);
-}
-.doc-cust {
-  display: flex;
-  gap: 32px;
-  flex-wrap: wrap;
-  padding: 10px 0 14px;
-  font-size: 13px;
-}
-.doc-cust__item {
-  display: inline-flex;
-  gap: 8px;
-}
-.doc-cust .k,
-.doc-remark .k {
-  color: var(--c-muted);
-  flex: 0 0 auto;
-}
-.doc-cust .v {
-  font-weight: 500;
-}
-
-/* ---------------- 明细表 ---------------- */
-.doc-table {
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
-  font-size: 12.5px;
-}
-.doc-table th,
-.doc-table td {
-  padding: 8px 6px;
-  border-bottom: 1px solid var(--c-line);
-  vertical-align: top;
-  word-break: break-word;
-}
-.doc-table thead th {
-  border-top: 1px solid var(--c-ink);
-  border-bottom: 1px solid var(--c-ink);
-  font-weight: 600;
-  color: var(--c-ink-2);
-  text-align: left;
-  font-size: 12px;
-}
-.doc-table .num {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.doc-table .center {
-  text-align: center;
-}
-.doc-table .remark {
-  color: var(--c-muted);
-}
-.doc-table .empty {
-  color: var(--c-muted-2);
-  padding: 18px 0;
-}
-/* 列宽：序号窄、项目/备注吃剩余、金额定宽避免抖动 */
-.c-no { width: 44px; }
-.c-item { width: 16%; }
-.c-model { width: 12%; }
-.c-years { width: 10%; }
-.c-qty { width: 8%; }
-.c-unit { width: 15%; }
-.c-amt { width: 15%; }
-.c-remark { width: 20%; }
-
-.taxnote {
-  margin-top: 8px;
-  font-size: 11.5px;
-  color: var(--c-muted-2);
-  line-height: 1.5;
-}
-
-/* ---------------- 合计 ---------------- */
-.doc-sum {
-  margin: 14px 0 0 auto;
-  width: 320px;
-  font-size: 12.5px;
-}
-.doc-sum__row {
-  display: flex;
-  justify-content: space-between;
-  padding: 5px 0;
-  border-bottom: 1px dashed var(--c-line);
-}
-.doc-sum__row--total {
-  border-bottom: 0;
-  border-top: 1.5px solid var(--c-ink);
-  margin-top: 6px;
-  padding-top: 9px;
-  align-items: baseline;
-  font-weight: 600;
-}
-.doc-sum .num {
-  font-variant-numeric: tabular-nums;
-}
-.doc-sum .total {
-  font-size: 20px;
-  letter-spacing: -0.02em;
-}
-
-.doc-remark {
-  margin-top: 18px;
-  font-size: 12.5px;
-  line-height: 1.7;
-  display: flex;
-  gap: 8px;
-}
-.doc-foot {
-  margin-top: 28px;
-  padding-top: 12px;
-  border-top: 1px solid var(--c-line);
-  font-size: 11.5px;
-  color: var(--c-muted);
-  line-height: 1.8;
-}
-.doc-foot__supplier {
-  color: var(--c-muted-2);
-  display: flex;
-  justify-content: space-between;
-  gap: 24px;
-}
-.doc-foot__stamp {
-  flex: 0 0 auto;
-}
-
-@media (max-width: 640px) {
-  .paper {
-    padding: 24px 18px 20px;
-  }
-  .doc-sum {
-    width: 100%;
-  }
-}
+.page-head h2{margin:0;font-size:22px}.page-head p{margin:5px 0 0;color:var(--c-muted);font-size:13px}.preview-actions{display:flex;gap:8px;flex-wrap:wrap}.preview-actions :deep(.el-button+.el-button){margin-left:0}.preview-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--c-card);border-radius:var(--c-radius);padding:14px 18px;font-size:12px;margin-bottom:20px}.separator{color:var(--c-line)}.attach-check{margin-left:auto}.paper-label{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--c-muted);margin:12px 0}.sheet-scroll{overflow-x:auto;padding-bottom:4px}.sh-paper{box-sizing:border-box}.sh-t td{white-space:pre-wrap;overflow-wrap:anywhere}.appendix-section{break-inside:avoid;margin-top:16px}.appendix-notice{padding:8px;background:#fff7e8;color:#855b14;font-size:12px}.basis-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;padding:18px;font-size:12px;color:var(--c-muted)}.basis-summary b{display:block;color:var(--c-ink);font-size:15px;margin-top:8px}
+@media(max-width:700px){.basis-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
-
-<!-- 打印规则必须是非 scoped 的：要隐藏的侧栏/顶栏在 App.vue 里，不属于本组件。
-     用 body.quote-preview-mode 限定作用范围，离开本页时标记被摘掉，不会污染其它页面。 -->
 <style>
 @media print {
-  @page {
-    size: A4 portrait;
-    margin: 12mm 10mm;
-  }
-  body.quote-preview-mode .sidebar,
-  body.quote-preview-mode .topbar,
-  body.quote-preview-mode .nav-toggle,
-  body.quote-preview-mode .nav-mask,
-  body.quote-preview-mode .el-drawer,
-  body.quote-preview-mode .el-overlay,
-  body.quote-preview-mode .el-message,
-  body.quote-preview-mode .el-popper,
-  body.quote-preview-mode .no-print,
-  /* 操作指引的悬浮球：「指引」按钮会印在客户那一页上，必须藏掉 */
-  body.quote-preview-mode .guide-fab {
-    display: none !important;
-  }
-  body.quote-preview-mode .app {
-    display: block;
-    height: auto;
-    overflow: visible;
-  }
-  body.quote-preview-mode .main {
-    display: block;
-    height: auto;
-    overflow: visible;
-    min-width: 0;
-  }
-  body.quote-preview-mode .content {
-    padding: 0 !important;
-    overflow: visible !important;
-  }
-  body.quote-preview-mode .pv {
-    max-width: none;
-  }
-  body.quote-preview-mode .paper {
-    box-shadow: none !important;
-    border-radius: 0 !important;
-    padding: 0 !important;
-    margin: 0 !important;
-  }
-  body.quote-preview-mode .appendix-paper { break-before: page; page-break-before: always; }
-  /* 表格行别跨页断：一行金额被切两半最难读 */
-  body.quote-preview-mode .doc-table tr,
-  body.quote-preview-mode .doc-table thead {
-    break-inside: avoid;
-    page-break-inside: avoid;
-  }
-  body.quote-preview-mode .doc-sum,
-  body.quote-preview-mode .doc-head,
-  body.quote-preview-mode .doc-cust,
-  body.quote-preview-mode .doc-foot {
-    break-inside: avoid;
-    page-break-inside: avoid;
-  }
-  /* 打印时用纯黑，别让浅灰在纸上糊成一片 */
-  body.quote-preview-mode .paper,
-  body.quote-preview-mode .doc-table td,
-  body.quote-preview-mode .doc-table th {
-    color: #000;
-  }
+ @page{size:A4 portrait;margin:10mm 8mm}
+ body.quote-preview-mode,body.quote-preview-mode #app{height:auto!important;overflow:visible!important;background:white!important}
+ body.quote-preview-mode .sidebar,body.quote-preview-mode .topbar,body.quote-preview-mode .no-print,body.quote-preview-mode .guide-fab,body.quote-preview-mode .guide-dock,body.quote-preview-mode .el-overlay,body.quote-preview-mode .el-message,body.quote-preview-mode .el-popper{display:none!important}
+ body.quote-preview-mode .app,body.quote-preview-mode .main,body.quote-preview-mode .content{display:block!important;height:auto!important;min-height:0!important;overflow:visible!important;margin:0!important;padding:0!important;width:auto!important}
+ body.quote-preview-mode .sheet-scroll{overflow:visible!important}
+ body.quote-preview-mode .sh-paper{width:auto!important;min-height:0;margin:0;padding:0;border:0;box-shadow:none;break-after:page}
+ body.quote-preview-mode .sh-paper:last-child{break-after:auto}
+ body.quote-preview-mode .sh-sec-title{break-after:avoid}
+ body.quote-preview-mode .sh-t thead{display:table-header-group}
+ body.quote-preview-mode .sh-t tr,body.quote-preview-mode .sh-doc-foot{break-inside:avoid}
+ body.quote-preview-mode .sh-paper *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 }
+</style>
+<style scoped>
+.preview-toolbar{display:grid;align-items:stretch;grid-template-columns:.75fr 1fr 1.3fr 1.15fr;gap:12px;padding:0;background:transparent;border-radius:0;margin-bottom:4px}.preview-metric{display:flex;flex-direction:column;justify-content:flex-start;gap:8px;border-radius:16px;padding:16px 18px;min-width:0;border:1px solid transparent}.preview-metric .metric-label{font-size:11px;font-weight:500;letter-spacing:.03em;opacity:.8}.preview-metric strong{font-size:22px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.metric-status{background:#eef1f6;border-color:#e2e7ef;color:#596b84;align-items:flex-start}.metric-total{background:#edf4ff;border-color:#d9e6fc;color:#2563a9}.metric-tax{background:#eaf7f4;border-color:#d0eae2;color:#207666;font-size:12px}.metric-time{background:#fff6e6;border-color:#f0e0bd;color:#9c6d24;font-size:13px}.metric-time time{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.version-picker{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--c-muted)}.version-picker :deep(.el-select){width:144px}.attachment-toolbar{display:flex;justify-content:flex-end;margin:6px 0}.quote-logo{display:block;width:145px;height:auto;max-height:32px;object-fit:contain;object-position:left center}.basis-card{border-radius:18px;overflow:hidden;border:1px solid #dce6f4;background:#fff}.basis-card :deep(.el-card__header){background:#f0f5fc;border-bottom:1px solid #dce6f4;padding:16px 20px;color:#355778}.basis-summary{padding:4px 0 20px}.basis-summary>div{padding:12px;border-radius:10px;background:#f7f9fc}.basis-summary>div:nth-child(2){background:#fff7e8}.basis-summary>div:nth-child(3){background:#edf5ff}
+@media(max-width:900px){.preview-toolbar{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:500px){.preview-metric{padding:12px}.preview-metric strong{font-size:18px}.version-picker :deep(.el-select){width:130px}}
+</style>
+<style>
+.quote-version-dropdown .el-select-dropdown__wrap{max-height:114px!important}
+.quote-version-dropdown .el-select-dropdown__item{height:34px;line-height:34px}
+</style>
+
+<style scoped>
+.compare-selectors{display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap}.compare-selectors .el-select{width:140px}.compare-value{white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow-y:auto;padding:8px;border-radius:8px;line-height:1.6}.compare-before{background:var(--el-color-info-light-9)}.compare-after{background:var(--el-color-primary-light-9)}
+</style>
+
+<style scoped>
+.compare-context{margin-top:6px;font-size:12px;overflow-wrap:anywhere}.change-line{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;padding:5px 0}.change-label{width:86px;flex:none;color:var(--c-muted)}.old-value{color:var(--c-muted);text-decoration:line-through;overflow-wrap:anywhere}.new-value{color:var(--el-color-primary);overflow-wrap:anywhere}.change-arrow{color:var(--c-muted)}.compare-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:6px}.compare-pair>div{min-width:0}.compare-pair small{color:var(--c-muted)}.expanded-changes{margin-top:12px}.expanded-change+.expanded-change{margin-top:12px}.appendix-change-summary{padding:6px 0;color:var(--c-ink)}
+@media(max-width:700px){.compare-pair{grid-template-columns:1fr}}
 </style>

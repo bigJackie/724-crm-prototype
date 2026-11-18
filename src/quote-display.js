@@ -44,7 +44,7 @@ const STATUS_TAG = {
   /* 已签约是终态，用实心绿与「已接受」的浅绿拉开层级（见 QuoteStatusTag.vue 的样式） */
   CONTRACTED: { type: 'success', solid: true },
   REJECTED: { type: 'danger' },
-  EXPIRED: { type: 'info' },
+  EXPIRED: { type: 'warning' },
   VOID: { type: 'info' },
 }
 

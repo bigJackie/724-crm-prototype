@@ -7,7 +7,7 @@
 //   **筛选条件与 ORDER BY 的四把排序键原样复刻，顺序不变**；
 //   取不到数据仍然抛 Q-1001 / Q-1004，绝不兜底给 0（原系统硬规矩：禁止兜底算）。
 // 其余函数（deriveAgeBand / computeLineAmount / standardAmountFen / priceLine /
-//   taxSplit / summarizeLines）逻辑一行没动。
+//   taxSplit 等保持原公式；2026-11-18 按确认需求扩展 summarizeLines，逐行税率倒拆后汇总。
 //
 // 所有入参出参都用**存储单位**（分 / e6 / bp），本文件不含任何元/百分数换算；
 // 元与小数只在 DTO 层与入参层出现一次。
@@ -119,7 +119,7 @@ export function resolveRepairCodeRow(db, { repairCode, modelCode, asof }) {
 
   const row = rows[0];
   if (!row) {
-    throw new AppError('Q-1001', `维修报价代码无命中行：repair_code=${repairCode} asof=${asof}（禁止兜底算）`);
+    throw new AppError('Q-1001', `维修报价代码无命中行：repair_code=${repairCode} asof=${asof}（禁止兜底算）`, {priceKind:'REPAIR'});
   }
   return row;
 }
@@ -285,7 +285,8 @@ export function priceLine(db, {
  *   明细行金额 = 纸面「合计金额（含税）」（见 prototype/quote/quote-sheet.html#v1：
  *   ¥80,000 × 100 × 5 = 40,000,000 = 合计金额（含税））。所以：
  *     amount_incl_tax = Σ 行金额
- *     amount_excl_tax = round(incl ÷ (1 + 税率))
+ *     新报价逐行 amount_excl_tax = round(行含税金额 ÷ (1 + 行税率))，再按行汇总；
+ *     旧调用未给行税率时保留整单倒拆的兼容路径。
  *     tax_amount      = incl − excl
  *   PRD §6.2 把 amount_excl_tax 与 amount_incl_tax 都写成「= Σ明细最终金额」，
  *   两条同时成立会让未税 == 含税、税额恒为 0，属文档自相矛盾（已列为待决项，见 README）。
@@ -314,7 +315,9 @@ export function summarizeLines(lines, taxRateBp) {
     const coef = l.coefficient_bp == null ? Number(BP_ONE) : Number(l.coefficient_bp);
     minCoefBp = minCoefBp == null ? coef : Math.min(minCoefBp, coef);
   }
-  const split = taxSplit(amountFen, taxRateBp);
+  const perLine=lines.some(line=>line.tax_rate_bp!=null);
+  const excl=perLine?lines.reduce((sum,line)=>sum+taxSplit(line.amount_fen,line.tax_rate_bp??taxRateBp).amountExclTaxFen,0n):null;
+  const split = perLine?{amountInclTaxFen:amountFen,amountExclTaxFen:excl,taxAmountFen:amountFen-excl}:taxSplit(amountFen, taxRateBp);
   return {
     amountFen,
     standardAmountTotalFen: standardFen,

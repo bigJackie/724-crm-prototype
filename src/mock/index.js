@@ -29,6 +29,7 @@ import * as io from './io.js'
 import * as msgApi from './messages.js'
 /* 报价单：数据层 + 取价引擎（引擎在 src/lib/quote/，见该文件头部的搬入说明） */
 import * as quoteApi from './quote.js'
+import * as mesWorkOrderApi from './mes-work-order.js'
 import { roleName, STAFF, SCOPE_TEXT, ROLE_LABEL } from './constants.js'
 import { actionsOf, canDo } from './engine.js'
 import { initializeRemote, resolveRemoteConflict, syncRemote, refreshRemote } from './remote.js'
@@ -104,12 +105,12 @@ const WRITE_RE =
 
 /* 只读方法：报价单的 quoteEnums / getQuote / listQuotes / listQuotesByOpportunity /
    quoteActions 前缀都命不中 WRITE_RE，天然按只读处理（不会误触发落盘）。 */
-const RAW = { ...api, ...report, ...workbench, ...io, ...msgApi, ...quoteApi }
+const RAW = { ...api, ...report, ...workbench, ...io, ...msgApi, ...quoteApi, ...mesWorkOrderApi }
 
 /** 只读方法（这些尽管前缀像写，实际不改数据） */
 const READ_ONLY = new Set(['listLeads', 'listFollows', 'listOpportunities', 'listActivities', 'listDict', 'listStaff', 'getLead', 'getOpportunity', 'matchSubject', 'reportOverview', 'reportChannel', 'reportFollow', 'reportFunnel', 'reportOpportunity', 'reportIndustry', 'enums', 'crmMe', 'configApi', 'canDo', 'actionsOf', 'decorateLead', 'missingFields', 'canonicalDictType', 'dictOf', 'isValidOpportunity', 'workbench', 'panelOf', 'scopeOf', 'MSG_TYPE'])
 const READ_ONLY2 = new Set(['listMessages', 'unreadCount', 'scanAlerts'])
-const QUOTE_WRITE_ACTIONS = new Set(['saveQuote','issueQuote','acceptQuote','rejectQuote','contractQuote','voidQuote','deleteQuote','saveRateCell','savePriceVersion','deletePriceVersion','saveRepairCode','setRepairCodeStatus','saveRepairCodeCopy','deleteRepairCode','retireRepairCode','restoreQuoteDefaults','saveQuoteCompanies','addQuoteMarkupTier','deleteQuoteMarkupTier','saveQuotePolicy','saveQuoteModel','setQuoteModelStatus','deleteQuoteModel','saveQuoteMaintenance','saveQuoteAppendix','saveQuoteCompany','setQuoteCompanyStatus','setDefaultQuoteCompany','deleteQuoteCompany'])
+const QUOTE_WRITE_ACTIONS = new Set(['saveQuoteAgeBands','saveQuoteServiceLevels','createQuoteRevision','saveQuote','issueQuote','acceptQuote','rejectQuote','contractQuote','voidQuote','deleteQuote','saveRateCell','savePriceVersion','deletePriceVersion','saveRepairCode','setRepairCodeStatus','saveRepairCodeCopy','deleteRepairCode','retireRepairCode','restoreQuoteDefaults','saveQuoteCompanies','addQuoteMarkupTier','deleteQuoteMarkupTier','saveQuotePolicy','saveQuoteModel','setQuoteModelStatus','deleteQuoteModel','saveQuoteMaintenance','saveQuoteAppendix','saveQuoteCompany','setQuoteCompanyStatus','setDefaultQuoteCompany','deleteQuoteCompany'])
 
 /**
  * 重置数据：清存档 + 让派生缓存失效。
@@ -126,6 +127,7 @@ function resetAll() {
       Object.assign(target, JSON.parse(JSON.stringify(seed)))
     }
   })
+  quoteApi.saveBuiltinRepairFaults()
   store.save()
   api.invalidateSourceLabel()
 }
@@ -178,6 +180,7 @@ Object.keys(RAW).forEach((k) => {
         id: QUOTE_OPERATION_LOGS.reduce((m, row) => Math.max(m, Number(row.id) || 0), 0) + 1,
         action: k.replace(/([A-Z])/g, '_$1').toUpperCase(),
         quoteNo: result.quoteNo || (args[0] && args[0].quoteNo) || (typeof args[0] === 'string' ? args[0] : ''),
+        revisionNo:result.revisionNo || null,
         modelCode: result.model_code || '',
         actorId: me.userId || null, actorName: me.name || '演示用户', actorRole: me.role || null,
         createdAt: new Date().toISOString(),
@@ -189,6 +192,10 @@ Object.keys(RAW).forEach((k) => {
     return r
   }
 })
+
+// Additive fault dictionary only, plus rollback of the cancelled pre-release catalog import.
+Mock.saveBuiltinRepairFaults()
+delete Mock.saveBuiltinRepairFaults
 
 /* 内部缓存失效器不外露：接真后端时没有这玩意，页面也不该调它 */
 delete Mock.invalidateSourceLabel

@@ -405,7 +405,7 @@ function openImport() { importStep.value = 0; importFile.value = ''; importVisib
 function onImportFile(file) { importFile.value = file?.name || '' }
 function finishImport() { importVisible.value = false; ElMessage.info('导入演示已结束；没有修改报价配置。') }
 
-function logText(action) { return ({ SAVE_RATE_CELL: '修改了费率矩阵', SAVE_PRICE_VERSION: '新增了整机市场价版本', DELETE_PRICE_VERSION: '删除了待生效价格版本', RESTORE_QUOTE_DEFAULTS: '恢复了默认报价配置' })[action] || action }
+function logText(action) { return ({ CREATE_QUOTE_REVISION:'生成了报价修订版', SAVE_QUOTE_AGE_BANDS:'更新使用年限并补全默认费率', SAVE_QUOTE_SERVICE_LEVELS:'更新档位并补全默认费率', SAVE_QUOTE_MAINTENANCE:'更新维保设置', SAVE_RATE_CELL: '修改了费率矩阵', SAVE_PRICE_VERSION: '新增了整机市场价版本', DELETE_PRICE_VERSION: '删除了待生效价格版本', RESTORE_QUOTE_DEFAULTS: '恢复了默认报价配置' })[action] || action }
 
 let priceClock
 onMounted(() => { load(); priceClock = setInterval(updatePrices, 1000) })

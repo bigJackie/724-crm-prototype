@@ -1,0 +1,225 @@
+/* ============================================================
+   sheet.css —— 报价单纸样层（打印/PDF 版式）
+   -----------------------------------------------------------------
+   来源：prototype/quote/quote-sheet.html（版式唯一基准）。
+   规则：结构与取值逐条照抄，只做两件事——
+     ① 类名加 sh- 前缀（.num/.t 等与屏幕层重名，不前缀会互相覆盖）
+     ② Token 改名 --sh-*（纸样层独立取值域：宋体、pt 单位、Excel 打印件质感）
+   两者不构成第二套样式体系：屏幕组件层用 tokens.css，纸样层用本文件，
+   互不复用、互不覆盖；改版式只改这里，屏幕层不受影响。
+   ============================================================ */
+
+/* Token 定义在 :root：纸样可能被放在 .sh-root 之外的容器里（如预览页折叠区），
+   若挂在 .sh-root 上，缺这层包裹时所有 --sh-* 失效，版式会整块塌掉。 */
+:root {
+  /* 主色：沿用现有 Excel 表头深蓝 */
+  --sh-ink: #1F3864;
+  --sh-ink-tint: #E8ECF4;
+  --sh-gold: #BF9000;
+  --sh-gold-bg: #FBF3DC;
+  --sh-gold-ink: #6B5200;
+  --sh-pale: #FFF2CC;
+  --sh-line: #BFBFBF;
+  --sh-zebra: #F7F9FC;
+  --sh-alert-bg: #FDF1F1;
+  --sh-alert-line: #E0B0B0;
+  --sh-alert-ink: #A3221F;
+  --sh-t1: #1A1A1A;
+  --sh-t2: #5A5A5A;
+  --sh-t3: #737373;
+  --sh-paper: #FFFFFF;
+  --sh-paper-w: 210mm;
+  --sh-paper-pad: 13mm;
+  --sh-radius: 2px;
+  --sh-shadow: 0 2px 12px rgba(0, 0, 0, .12);
+
+  --sh-font-hei: "PingFang SC", "Microsoft YaHei", "Heiti SC", "SimHei", sans-serif;
+  --sh-font-song: "Songti SC", "SimSun", "Noto Serif CJK SC", serif;
+
+  --sh-sp1: 4px; --sh-sp2: 8px; --sh-sp3: 12px; --sh-sp4: 16px; --sh-sp5: 24px; --sh-sp6: 32px;
+  --sh-h-kv: 22px;
+}
+
+/* ---------------- A4 纸张 ---------------- */
+.sh-paper {
+  width: var(--sh-paper-w);
+  min-height: 297mm;
+  margin: 0 auto var(--sh-sp4);
+  padding: var(--sh-paper-pad);
+  background: var(--sh-paper);
+  border: 1px solid var(--sh-line);
+  box-shadow: var(--sh-shadow);
+  font-family: var(--sh-font-song);
+  font-size: 9.5pt;
+  line-height: 1.5;
+  color: var(--sh-t1);
+  position: relative;
+}
+
+.sh-sr-only {
+  position: absolute; width: 1px; height: 1px;
+  margin: -1px; padding: 0; overflow: hidden;
+  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
+}
+
+/* ---------------- 抬头 ---------------- */
+.sh-brand-row { display: flex; align-items: center; gap: var(--sh-sp2); margin-bottom: var(--sh-sp3); }
+.sh-brand-mark {
+  display: grid; grid-template-columns: repeat(2, 9px); grid-template-rows: repeat(2, 9px); gap: 2px;
+}
+.sh-brand-mark i { display: block; background: var(--sh-line); }
+.sh-brand-mark i:nth-child(1) { background: var(--sh-ink); }
+.sh-brand-mark i:nth-child(4) { background: var(--sh-gold); }
+.sh-brand-name {
+  font-family: var(--sh-font-hei); font-weight: 700; font-size: 12pt;
+  letter-spacing: .5px; color: var(--sh-ink);
+}
+
+/* 报价单号：客户按单号对账，印在品牌行同一水平线的最右侧。
+   最小档字号 + 次要色，不抢标题；用 margin-left:auto 靠右，品牌行高度不变。
+   只在客户交付件（第 1 页）出现，附页不印；打印态不隐藏（@media print 里没有这条的规则）。 */
+.sh-quote-no {
+  margin-left: auto;
+  font-family: var(--sh-font-hei); font-size: 7.5pt; line-height: 1.35;
+  color: var(--sh-t3); letter-spacing: .2px; white-space: nowrap;
+}
+
+.sh-doc-title {
+  font-family: var(--sh-font-hei); font-weight: 700; font-size: 16pt;
+  line-height: 1.3; letter-spacing: 1px; text-align: center;
+  color: var(--sh-ink); margin: 0 0 var(--sh-sp2);
+}
+.sh-doc-sub {
+  text-align: center; font-family: var(--sh-font-hei); font-size: 9pt;
+  color: var(--sh-t2); margin: 0 0 var(--sh-sp4);
+}
+.sh-doc-rule { border: 0; border-top: 2px solid var(--sh-ink); margin: 0 0 var(--sh-sp4); }
+
+/* 内部用标记 */
+.sh-internal-flag {
+  position: absolute; top: var(--sh-paper-pad); right: var(--sh-paper-pad);
+  font-family: var(--sh-font-hei); font-size: 8pt; font-weight: 600; line-height: 1.4;
+  color: var(--sh-alert-ink); border: 1px solid var(--sh-alert-line);
+  background: var(--sh-alert-bg); padding: 2px var(--sh-sp2); max-width: 46mm;
+}
+
+/* ---------------- 抬头四格 ---------------- */
+.sh-kv {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 0;
+  border-top: 1px solid var(--sh-line); border-left: 1px solid var(--sh-line);
+  margin: 0 0 var(--sh-sp4);
+}
+.sh-kv-item {
+  display: flex; border-right: 1px solid var(--sh-line);
+  border-bottom: 1px solid var(--sh-line); min-height: var(--sh-h-kv);
+}
+.sh-kv-item dt {
+  flex: 0 0 22mm; background: var(--sh-ink-tint);
+  font-family: var(--sh-font-hei); font-size: 9pt; color: var(--sh-ink);
+  padding: 3px var(--sh-sp2); border-right: 1px solid var(--sh-line);
+  display: flex; align-items: center;
+}
+.sh-kv-item dd {
+  margin: 0; flex: 1 1 auto; padding: 3px var(--sh-sp2);
+  display: flex; align-items: center; gap: var(--sh-sp1); min-width: 0;
+}
+
+/* ---------------- 表格 ---------------- */
+.sh-t {
+  width: 100%; border-collapse: collapse; table-layout: fixed;
+  font-size: 9pt; margin: 0 0 var(--sh-sp3);
+}
+.sh-t th, .sh-t td {
+  border: 1px solid var(--sh-line); padding: 4px var(--sh-sp2);
+  vertical-align: middle; text-align: left; word-break: break-word;
+}
+.sh-t thead th {
+  background: var(--sh-ink); color: #FFFFFF; font-family: var(--sh-font-hei);
+  font-weight: 500; font-size: 8.5pt; text-align: center; line-height: 1.35;
+}
+.sh-t tbody tr:nth-child(even) > td { background: var(--sh-zebra); }
+.sh-num { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sh-ctr { text-align: center !important; }
+.sh-t td.sh-col-gold { background: var(--sh-gold-bg); color: var(--sh-gold-ink); font-weight: 600; }
+.sh-t thead th.sh-col-gold { background: var(--sh-gold); color: #FFFFFF; }
+.sh-t td.sh-col-pale { background: var(--sh-pale); }
+.sh-t thead th.sh-col-pale { background: var(--sh-ink); }
+.sh-t-compact { font-size: 7.8pt; }
+.sh-t-compact th, .sh-t-compact td { padding: 3px 4px; }
+.sh-t-compact thead th { font-size: 7.5pt; }
+.sh-t-flush { margin-bottom: 0; }
+.sh-t thead th.sh-grp { background: var(--sh-ink); border-bottom: 1px solid var(--sh-line); font-size: 7.5pt; }
+.sh-th-sub {
+  display: block; font-size: 6.2pt; font-weight: 400; line-height: 1.3;
+  opacity: .92; white-space: nowrap;
+}
+.sh-ph { color: var(--sh-t3); font-style: italic; font-size: 8pt; }
+/* 序列号天然较长：允许换行、字号降到 7pt，但**断点必须在连字符处**
+   （客户打售后电话要念序列号，把 2024 断成 202/4 会抄错 —— 这是对外件的实际损失）。
+   word-break:normal 让浏览器先用 U+002D 后的软换行机会；
+   overflow-wrap:anywhere 只在一段本身就比格子宽时才兜底断，避免溢出到金额列。
+   line-break:strict 防中文标点连带规则误伤。 */
+.sh-t td.sh-serial {
+  font-size: 7pt; line-height: 1.35;
+  word-break: normal; overflow-wrap: anywhere; line-break: strict;
+}
+.sh-t td ul { margin: 0; padding-left: 1.1em; }
+.sh-t td p { margin: 0; }
+
+/* ---------------- 合计条 ---------------- */
+.sh-sum-row {
+  display: flex; align-items: stretch; justify-content: flex-end;
+  border: 1px solid var(--sh-line); border-top: 2px solid var(--sh-ink);
+  margin: 0 0 var(--sh-sp4); font-family: var(--sh-font-hei);
+  font-size: 9.5pt; background: var(--sh-ink-tint);
+}
+.sh-sum-row > span { padding: 6px var(--sh-sp3); display: flex; align-items: center; gap: var(--sh-sp1); }
+.sh-sum-row > span + span { border-left: 1px solid var(--sh-line); }
+.sh-sum-amount b {
+  font-family: var(--sh-font-song); font-variant-numeric: tabular-nums;
+  font-size: 11pt; font-weight: 700; color: var(--sh-ink); letter-spacing: .3px;
+}
+
+/* ---------------- 页脚 ---------------- */
+.sh-doc-foot {
+  margin-top: var(--sh-sp5); padding-top: var(--sh-sp3);
+  border-top: 1px solid var(--sh-line); text-align: center;
+  font-family: var(--sh-font-hei); color: var(--sh-t2); font-size: 8.5pt; line-height: 1.7;
+}
+.sh-doc-foot .sh-foot-cn { color: var(--sh-ink); font-weight: 600; }
+.sh-doc-foot .sh-foot-en { color: var(--sh-t3); font-size: 8pt; }
+
+.sh-attach-note { margin: var(--sh-sp4) 0 0; font-family: var(--sh-font-hei); font-size: 8.5pt; color: var(--sh-t2); }
+
+/* ---------------- 小节标题条 ---------------- */
+.sh-sec-title {
+  font-family: var(--sh-font-hei); font-weight: 500; font-size: 9.5pt;
+  color: #FFFFFF; background: var(--sh-ink); padding: 4px var(--sh-sp2);
+  margin: var(--sh-sp5) 0 var(--sh-sp2);
+}
+.sh-sec-title:first-of-type { margin-top: 0; }
+.sh-sec-hint { font-family: var(--sh-font-hei); font-size: 8pt; color: var(--sh-t2); margin: 0 0 var(--sh-sp2); }
+
+/* ---------------- 提示条 / 图例 ---------------- */
+.sh-alert {
+  display: flex; gap: var(--sh-sp2); align-items: flex-start;
+  border: 1px solid var(--sh-alert-line); border-left: 3px solid var(--sh-alert-ink);
+  background: var(--sh-alert-bg); color: var(--sh-alert-ink);
+  font-family: var(--sh-font-hei); font-size: 8.5pt; line-height: 1.55;
+  padding: var(--sh-sp2) var(--sh-sp3); margin: 0 0 var(--sh-sp4);
+}
+.sh-legend {
+  font-family: var(--sh-font-hei); font-size: 7.5pt; color: var(--sh-t2);
+  line-height: 1.6; margin: calc(var(--sh-sp3) * -1 + 2px) 0 var(--sh-sp3);
+}
+.sh-legend.sh-legend-loose { margin-top: 0; }
+.sh-src-note {
+  margin-top: var(--sh-sp5); padding-top: var(--sh-sp2);
+  border-top: 1px dashed var(--sh-line);
+  font-family: var(--sh-font-hei); font-size: 7.5pt; color: var(--sh-t3); line-height: 1.6;
+}
+.sh-u-dotted { text-decoration: underline dotted; text-underline-offset: 2px; }
+
+/* ============================================================
+   打印：只输出 .sh-print-area 里的纸，每张纸一页
+   ============================================================ */

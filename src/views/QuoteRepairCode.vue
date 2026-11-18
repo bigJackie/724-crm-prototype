@@ -14,17 +14,17 @@
       </div>
       <el-empty v-if="loadError" :description="loadError"><el-button @click="load">重试</el-button></el-empty>
       <el-table highlight-current-row row-key="repair_code" v-else v-loading="loading" :max-height="tableMaxHeight" :data="pagedRows" size="small" class="code-table">
-        <el-table-column label="报价代码" width="220"><template #default="{row}"><span class="mono">{{ row.repair_code }}</span><span v-if="row.demoValue" class="demo">演示值</span></template></el-table-column>
-        <el-table-column label="适用范围" width="150"><template #default="{row}">{{ row.scope === 'MODEL' ? row.model_code : '全型号通用' }}</template></el-table-column>
-        <el-table-column label="故障现象" min-width="170" show-overflow-tooltip><template #default="{row}">{{ row.fault_symptom || '—' }}</template></el-table-column>
-        <el-table-column label="维修时限（天）" width="140" align="center"><template #default="{row}">{{ row.work_days_min || row.work_days_max ? `${row.work_days_min || '—'}–${row.work_days_max || '—'}` : '—' }}</template></el-table-column>
-        <el-table-column label="标准报价（元/次）" width="150" align="right"><template #default="{row}">{{ fenToYuanText(row.std_price_fen) }}</template></el-table-column>
-        <el-table-column label="生效时间" width="170"><template #default="{row}">{{ row.effective_at || '—' }}</template></el-table-column>
-        <el-table-column label="启用" width="80"><template #default="{row}"><el-switch :model-value="row.status === 'ENABLED'" :disabled="!canConfig || !!switchingCode" :aria-label="`切换 ${row.repair_code} 启用状态`" @change="toggleRepair(row,$event)" /></template></el-table-column>
-        <el-table-column v-if="canConfig" label="操作" width="230" fixed="right"><template #default="{row}">
+        <el-table-column label="报价代码" min-width="172" show-overflow-tooltip><template #default="{row}"><span class="mono">{{ row.repair_code }}</span><span v-if="row.demoValue" class="demo">演示值</span></template></el-table-column>
+        <el-table-column label="适用范围" min-width="88" show-overflow-tooltip><template #default="{row}">{{ row.scope === 'MODEL' ? row.model_code : '全型号通用' }}</template></el-table-column>
+        <el-table-column label="故障现象" min-width="90" show-overflow-tooltip><template #default="{row}">{{ row.fault_symptom || '—' }}</template></el-table-column>
+        <el-table-column label="维修时限（天）" width="92" align="center"><template #default="{row}">{{ row.work_days_min || row.work_days_max ? `${row.work_days_min || '—'}–${row.work_days_max || '—'}` : '—' }}</template></el-table-column>
+        <el-table-column label="标准报价（元/次）" min-width="112" align="right"><template #default="{row}">{{ fenToYuanText(row.std_price_fen) }}</template></el-table-column>
+        <el-table-column label="生效时间" min-width="118" show-overflow-tooltip><template #default="{row}">{{ row.effective_at || '—' }}</template></el-table-column>
+        <el-table-column label="启用" width="72" align="center" class-name="switch-column"><template #default="{row}"><el-switch :model-value="row.status === 'ENABLED'" :disabled="!canConfig || !!switchingCode" :aria-label="`切换 ${row.repair_code} 启用状态`" @change="toggleRepair(row,$event)" /></template></el-table-column>
+        <el-table-column v-if="canConfig" label="操作" width="172" fixed="right"><template #default="{row}"><div class="repair-row-actions">
           <el-button link type="primary" :disabled="row.status === 'ENABLED'" @click="openEdit(row)">改价</el-button>
           <el-button link type="primary" @click="openCopy(row)">复制到型号</el-button>
-          <el-button v-if="canDelete" link type="danger" :disabled="row.status === 'ENABLED'" @click="removeCode(row)">删除</el-button>
+          <el-button v-if="canDelete" link type="danger" :disabled="row.status === 'ENABLED'" @click="removeCode(row)">删除</el-button></div>
         </template></el-table-column>
         <template #empty><div v-if="!loading" class="empty">没有符合条件的维修报价代码。</div></template>
       </el-table>
@@ -37,7 +37,7 @@
         <el-form-item v-if="dlg.scope === 'MODEL'" label="型号" required :error="formErrors.modelCode"><el-select v-model="dlg.modelCode" filterable :disabled="dlg.editing" placeholder="选择型号" style="width:100%"><el-option v-for="m in enabledModels" :key="m.id" :label="`${m.model_code} · ${m.model_name}`" :value="m.model_code" /></el-select></el-form-item>
         <el-form-item v-if="!dlg.editing" label="代码预览" required><div class="code-preview">{{ generatedCode || '选择型号后自动生成' }}</div></el-form-item>
         <el-form-item v-else label="报价代码"><span class="mono">{{ dlg.repairCode }}</span></el-form-item>
-        <el-form-item label="故障现象" required :error="formErrors.faultSymptom"><el-input v-model="dlg.faultSymptom" placeholder="客户看得懂的故障描述" /></el-form-item>
+        <el-form-item label="故障现象" required :error="formErrors.faultSymptom"><el-select v-model="dlg.faultSymptom" filterable placeholder="选择故障现象" style="width:100%"><el-option v-for="fault in faultOptions" :key="fault.id" :value="fault.name" :label="fault.name"/></el-select></el-form-item>
         <el-form-item label="维修时限" required :error="formErrors.workDays"><div class="range-input"><el-input-number v-model="dlg.workDaysMin" :min="1" :max="365" :precision="0" :controls="false"/><span>至</span><el-input-number v-model="dlg.workDaysMax" :min="1" :max="365" :precision="0" :controls="false"/><span>天</span></div></el-form-item>
         <el-form-item label="标准报价" required :error="formErrors.priceYuan"><el-input-number v-model="dlg.priceYuan" :min="0.01" :step="500" :precision="2" style="width:100%"/><div class="muted form-tip">元/次，维修报价单按代码取价</div></el-form-item>
         <el-form-item label="生效时间" :error="formErrors.effectiveAt"><el-date-picker v-model="dlg.effectiveAt" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" format="YYYY-MM-DD HH:mm" :disabled-date="beforeToday" style="width:100%" /></el-form-item>
@@ -68,6 +68,7 @@
 import { computed, onMounted, onBeforeUnmount, nextTick, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
+import {normalizeRepairFault} from '@/lib/quote/repair-catalog'
 import Mock from '@/mock'
 import { canCap } from '@/permissions'
 import { fenToYuanText, beijingTime } from '@/quote-display'
@@ -98,6 +99,7 @@ const filteredRows = computed(() => {
 })
 const pagedRows = computed(() => filteredRows.value.slice((page.value - 1) * 10, page.value * 10))
 watch([keyword, seriesFilter, statusFilter], () => { page.value = 1; nextTick(sizeTable) })
+const faultOptions=ref([])
 const beforeToday = d => dateToStr(d) < todayStr()
 const localDateTime = (offset = 0) => beijingTime(new Date(Date.now() + offset))
 const generatedCode = computed(() => {
@@ -119,6 +121,7 @@ function sizeTable() {
 async function load() {
   loading.value = true; loadError.value = ''
   const r = Mock.listRepairCodes(), e = Mock.quoteEnums()
+  faultOptions.value=(Mock.listQuoteRepairFaults().rows||[]).filter(row=>row.status==='ENABLED')
   loading.value = false
   if (r.code !== 200) { rows.value = []; loadError.value = r.msg; return ElMessage.error(r.msg) }
   rows.value = r.rows || []
@@ -134,14 +137,14 @@ async function refreshData() {
 function openCreate() {
   formErrors.value = {}
   Object.assign(dlg, { visible:true, saving:false, editing:false, title:'新增维修报价代码', repairCode:'', faultSymptom:'', priceYuan:1000,
-    effectiveAt:localDateTime(86400000), scope:'ALL', modelCode:'', workDaysMin:null, workDaysMax:null })
+    effectiveAt:localDateTime(), scope:'ALL', modelCode:'', workDaysMin:null, workDaysMax:null })
 }
 function openEdit(row) {
   if (row.status === 'ENABLED') return ElMessage.warning('请先停用，再修改报价代码')
   formErrors.value = {}
   const nextAt = beijingTime(new Date(new Date(row.effective_at.replace(' ', 'T') + '+08:00').getTime() + 1000))
   Object.assign(dlg, { visible:true, saving:false, editing:true, title:`追加版本 · ${row.repair_code}`, repairCode:row.repair_code,
-    faultSymptom:row.fault_symptom || '', priceYuan:Number(row.std_price_fen)/100, effectiveAt:nextAt > localDateTime(1000) ? nextAt : localDateTime(1000), scope:row.scope || 'ALL',
+    faultSymptom:normalizeRepairFault(row.fault_symptom), priceYuan:Number(row.std_price_fen)/100, effectiveAt:nextAt > localDateTime(1000) ? nextAt : localDateTime(1000), scope:row.scope || 'ALL',
     modelCode:row.model_code || '', workDaysMin:row.work_days_min, workDaysMax:row.work_days_max })
 }
 function daysError(min, max) {
@@ -150,7 +153,7 @@ function daysError(min, max) {
 function submit() {
   const errors = {}
   if (dlg.scope === 'MODEL' && !dlg.modelCode) errors.modelCode = '请选择型号'
-  if (dlg.faultSymptom.trim().length < 2) errors.faultSymptom = '请填写故障现象，至少 2 个字'
+  if (!faultOptions.value.some(f=>f.name===dlg.faultSymptom)) errors.faultSymptom = '请选择启用的故障现象'
   if (!(Number(dlg.priceYuan) > 0)) errors.priceYuan = '标准报价必须大于 0'
   const workDays = daysError(dlg.workDaysMin, dlg.workDaysMax)
   if (workDays) errors.workDays = workDays
@@ -219,6 +222,10 @@ onBeforeUnmount(() => { disposed = true; observer?.disconnect(); window.removeEv
 </script>
 
 <style scoped>
+:deep(.switch-column .cell){display:flex;justify-content:center;align-items:center;text-overflow:clip;overflow:visible}:deep(.switch-column .el-switch){flex:none}
+
+.repair-row-actions{display:flex;gap:8px;align-items:center}.repair-row-actions :deep(.el-button+.el-button){margin-left:0}
+
 .head-acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .head-acts :deep(.el-button + .el-button) { margin-left: 0; }
 .repair-page { display:flex; flex-direction:column; gap:12px; }

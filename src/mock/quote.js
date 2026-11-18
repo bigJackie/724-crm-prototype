@@ -14,10 +14,15 @@
  * 独立集合 `quotes`，由 src/mock/index.js 注册落盘。
  */
 import { now, clone, paginate, pick, operatorNow, staffOf } from './engine.js'
-import { ROLE_LABEL } from './constants.js'
+import {appendRepairFaultDefaults,rollbackCancelledRepairCatalog} from './repair-fault-defaults.js'
+import {normalizeRepairFault} from '../lib/quote/repair-catalog.js'
+import {quoteVersionChanges,groupQuoteVersionChanges} from '../lib/quote/quote-diff.js'
+import { ROLE_LABEL, STAFF } from './constants.js'
 import { canCap } from '../permissions.js'
 import { getMesCustomer } from './mes-customer.js'
-import { opportunities } from './data.js'
+import { getMesWorkOrder } from './mes-work-order.js'
+import { opportunities, leads, customerOwnerMap } from './data.js'
+import { opportunityInScope } from './api.js'
 import {
   QUOTE_TYPES,
   QUOTE_STATUSES,
@@ -30,7 +35,6 @@ import {
   QUOTE_DEFAULT_TAX_RATE_BP,
   QUOTE_DEFAULT_COEF,
   QUOTE_POLICY,
-  QUOTE_VALID_DAYS,
   QUOTE_MODELS,
   QUOTE_RATE_MATRIX,
   QUOTE_PRICE_LIST,
@@ -42,12 +46,13 @@ import {
   QUOTE_COMPANIES,
 } from './quote-data.js'
 import { quotePriceDb } from './quote-data.js'
-import { priceLine, computeLineAmount, summarizeLines, resolvePriceRow } from '../lib/quote/pricing.js'
+import { priceLine, computeLineAmount, summarizeLines, resolvePriceRow, taxSplit } from '../lib/quote/pricing.js'
 import { bpToCoef, pctToBp, toSafeNumber, fenToYuan } from '../lib/quote/money.js'
 import { AppError } from '../lib/quote/errors.js'
 import { beijingTime } from '../date.js'
 import { serviceTemplate, inspectionTemplate, validateTemplate, modelPartOf } from '../lib/quote/templates.js'
 const priceNow = () => beijingTime(new Date())
+const VALID_DAYS_BY_TYPE=Object.freeze({MAINT:365,REPAIR:90})
 
 const QUOTE_CONFIG_SEED = {
   models: clone(QUOTE_MODELS), ageBands: clone(QUOTE_AGE_BANDS), levels: clone(QUOTE_SERVICE_LEVELS),
@@ -116,7 +121,9 @@ function denyCap(me, cap, label) {
  */
 function fail(err) {
   /* extra 里带结构化定位信息（目前是 lineNo）：页面要标红哪一行，不该靠正则去啃中文 msg */
-  return { code: 500, msg: err.message, bizCode: err.bizCode, retryable: err.retryable, ...(err.extra || {}) }
+  const repairPriceError=err.bizCode==='Q-1001'&&err.extra?.priceKind==='REPAIR'
+  const message=repairPriceError?`维修报价代码未命中，请检查适用型号、启用状态和生效时间${err.detail?'：'+err.detail:''}`:err.message
+  return { code: 500, msg: message, bizCode: err.bizCode, retryable: err.retryable, ...(err.extra || {}) }
 }
 
 /** 参数错（Q-1004，不可重试）的简写 */
@@ -169,7 +176,9 @@ function addDays(dateStr, n) {
  *   coefficient 是百分数（85 = 85 折）→ pctToBp → bpToCoef('0.85') → 进 computeLineAmount
  * 之后全链路都是「分」，直到 DTO 出参才转元（页面自己做）。
  * ============================================================ */
-function priceOneLine(raw, lineNo, quoteType, asof) {
+function priceOneLine(raw, lineNo, quoteType, asof, defaultTaxRateBp=QUOTE_DEFAULT_TAX_RATE_BP) {
+  const taxRateBp=raw.taxRateBp===undefined?Number(defaultTaxRateBp):Number(raw.taxRateBp)
+  if(raw.taxRateBp===null || raw.taxRateBp==='' || !Number.isInteger(taxRateBp) || taxRateBp<0 || taxRateBp>10000)throw new AppError('Q-1004',`第 ${lineNo} 行税率必填，范围 0–100%`,{lineNo})
   const lineType = String(raw.lineType || raw.line_type || '').trim()
   if (!isLineType(lineType)) {
     throw new AppError('Q-1004', `第 ${lineNo} 行 lineType 非法：${JSON.stringify(lineType)}（允许 ${QUOTE_LINE_TYPES.map((t) => t.value).join('/')}）`)
@@ -241,7 +250,7 @@ function priceOneLine(raw, lineNo, quoteType, asof) {
     if (e instanceof AppError) {
       const detail = String(e.detail || e.message || '')
       const prefix = `第 ${lineNo} 行：`
-      throw new AppError(e.bizCode, detail.indexOf(prefix) === 0 ? detail : prefix + detail)
+      throw new AppError(e.bizCode, detail.indexOf(prefix) === 0 ? detail : prefix + detail,{...e.extra,lineNo})
     }
     throw e
   }
@@ -260,7 +269,9 @@ function priceOneLine(raw, lineNo, quoteType, asof) {
        就是同一个概念两种写法，迟早有人改一个忘一个）
      · coefficientBp 是**算价中间量**（万分之一，BigInt），只有 summarize 用
      · meta 是命中的价格行/维修代码行原样，只给试算接口拼「费率来源」文案用，不落库 */
+  const tax=taxSplit(amount.amountFen,taxRateBp)
   const line = {
+    taxRateBp, taxFen:safeFen(tax.taxAmountFen,'行税额'), amountExclTaxFen:safeFen(tax.amountExclTaxFen,'行未税金额'),
     lineNo,
     lineType,
     modelCode,
@@ -276,13 +287,19 @@ function priceOneLine(raw, lineNo, quoteType, asof) {
     lineAmountFen: safeFen(amount.amountFen, `第 ${lineNo} 行 lineAmountFen`),
     // —— 以下快照字段只为「能定位这条金额是怎么来的」，页面不用渲染 ——
     ageBand: p.age_band || '',
-    priceAsOfAt: p.price_asof_at,
+    priceAsOfAt: p.price_asof_at, pricedAt:asof,
     priceSourceType: p.price_source_type,
     priceSourceRefId: p.price_source_ref_id,
     marketPriceSnapshotFen: p.market_price_snapshot_fen == null ? null : safeFen(p.market_price_snapshot_fen, `第 ${lineNo} 行 marketPriceSnapshotFen`),
     rateSnapshotE6: p.rate_snapshot_e6 == null ? null : safeFen(p.rate_snapshot_e6, `第 ${lineNo} 行 rateSnapshotE6`),
+    serialNo: String(raw.serialNo || '').trim(),
+    faultSymptom: p.repair_code_row?.fault_symptom || '',
+    repairLeadtime: p.repair_code_row ? [p.repair_code_row.work_days_min,p.repair_code_row.work_days_max].filter(Boolean).join('–') : '',
+    modelName: QUOTE_MODELS.find(model => model.model_code === modelCode)?.model_name || modelCode,
+    levelName: QUOTE_SERVICE_LEVELS.find(level => level.code === levelCode)?.name || levelCode,
     remark: String(raw.remark || '').trim(),
   }
+  line.rateText = rateTextOf(line,{rateRow:p.rate_row})
   return {
     line,
     coefficientBp,
@@ -302,16 +319,18 @@ function summarize(priced, taxRateBp) {
     service_years: l.serviceYears,
     quantity: l.quantity,
     amount_fen: l.lineAmountFen,
-    coefficient_bp: coefficientBp,
+    coefficient_bp: coefficientBp, tax_rate_bp:l.taxRateBp,
   }))
   const sum = summarizeLines(norm, taxRateBp)
   return {
+    taxRatesBp:[...new Set(priced.map(({line})=>line.taxRateBp))].sort((a,b)=>a-b),
     amountInclTaxFen: safeFen(sum.amountInclTaxFen, '整单含税合计'),
     amountExclTaxFen: safeFen(sum.amountExclTaxFen, '整单未税合计'),
     taxFen: safeFen(sum.taxAmountFen, '整单税额'),
     // 签发时冻结的两个派生值（对齐 q_quote.standard_amount_total_fen / min_coefficient_bp）
     standardAmountTotalFen: safeFen(sum.standardAmountTotalFen, '折扣前标准合计'),
     minCoefficientBp: sum.minCoefficientBp == null ? null : Number(sum.minCoefficientBp),
+    minCoefficientLineNo: priced.find(({coefficientBp}) => Number(coefficientBp) === Number(sum.minCoefficientBp))?.line.lineNo || null,
   }
 }
 
@@ -366,6 +385,7 @@ function quoteInScope(q, me) {
   if (!q) return false
   if (!me) return false
   const uid = Number(me.userId)
+  if(['SALES','SALES_DIRECTOR'].includes(me.role)&&Number(quoteSalesOwner(q).id)===uid)return true
   switch (me.role) {
     case 'SUPER_ADMIN':
     case 'BOSS':
@@ -388,8 +408,31 @@ function quoteInScope(q, me) {
       return false
   }
 }
-const findQuote = (quoteNo) =>
-  quotes.find((q) => String(q.quoteNo) === String(quoteNo || '').trim() && Number(q.deleted) !== 1) || null
+function quoteKey(ref) {
+  const text=String(ref || '').trim(), match=text.match(/^(.*)~v([1-9]\d*)$/)
+  return {no:match?match[1]:text,revision:match?Number(match[2]):null}
+}
+function quoteRoot(ref){const key=quoteKey(ref);return quotes.find(q=>q.quoteNo===key.no&&Number(q.deleted)!==1)||null}
+function findQuote(ref){const q=quoteRoot(ref),key=quoteKey(ref);return q&&(!key.revision||key.revision===Number(q.revisionNo||1))?q:null}
+function quoteSalesOwner(q){
+  if(q.opportunitySnapshot)return {id:q.opportunitySnapshot.ownerId||null,name:q.opportunitySnapshot.ownerName||'未分配'}
+  const opp=opportunities.find(o=>Number(o.oppId)===Number(q.opportunityId))
+  if(opp)return {id:opp.owner_user_id||null,name:staffOf(opp.owner_user_id)?.name||opp.ownerName||'未分配'}
+  return {id:q.salesOwnerId||null,name:q.salesOwnerId?(q.salesOwnerName||staffOf(q.salesOwnerId)?.name||'-'):'-'}
+}
+function quoteView(q,historical=false){
+  const data=clone(q);delete data.revisionHistory
+  const owner=quoteSalesOwner(q);data.salesOwnerId=owner.id;data.salesOwnerName=owner.name
+  data.companyName=q.companySnapshot?.name_cn || QUOTE_COMPANIES.list.find(c=>c.id===q.companyId)?.name_cn || ''
+  data.revisionNo=Number(q.revisionNo||1);data.revisionId=q.revisionId||`${q.quoteNo}:${data.revisionNo}`
+  data.revisionRef=`${q.quoteNo}~v${data.revisionNo}`;data.isHistorical=historical
+  return data
+}
+function missingQuote(ref){
+  const root=quoteRoot(ref)
+  if(root){if(!quoteInScope(root,operatorNow()))return denyOutOfScope();return fail(new AppError('Q-4004','历史修订版只读，请返回列表打开当前版本'))}
+  return fail(new AppError('Q-4001',String(ref)))
+}
 
 /* ============================================================
  * 对外方法（菜单/页签用；命名不许改，改前端会静默拿不到）
@@ -434,7 +477,7 @@ export function quoteEnums() {
          契约里没有列这一项，但维修单离开代码表就没法录，故一并给出（已在交付说明里点出）。
          demoValue = true 的两条是补样本用的演示值，页面显示灰字「演示值」。 */
       repairCodes: QUOTE_REPAIR_CODES
-        .filter((r) => r.status === 'ENABLED')
+        .filter((r) => r.status === 'ENABLED' && r.effective_at <= priceNow())
         .map((r) => ({
           repairCode: r.repair_code,
           faultSymptom: r.fault_symptom,
@@ -452,7 +495,8 @@ export function quoteEnums() {
       caliber: {
         lineAmountIsTaxInclusive: true,
         defaultTaxRateBp: QUOTE_DEFAULT_TAX_RATE_BP,
-        validDays: QUOTE_VALID_DAYS,
+        validDays: VALID_DAYS_BY_TYPE.MAINT,
+        validDaysByType: VALID_DAYS_BY_TYPE,
         defaultCoefficient: defaultCoefficient(),
       },
       policy: clone(QUOTE_POLICY),
@@ -463,6 +507,20 @@ export function quoteEnums() {
       companies: clone(QUOTE_COMPANIES),
     },
   }
+}
+
+/** 报价绑定用的最小商机目录；保留助理代录他人商机的既有契约，不开放商机详情。 */
+export function listQuoteOpportunities(){
+  const me=operatorNow()
+  if(!canCap(me.role,'quote.create')&&!canCap(me.role,'quote.edit'))return denyCap(me,'quote.create','选择报价关联商机')
+  return {code:200,rows:opportunities.filter(o=>!o.deleted&&(me.role==='ASSISTANT'||opportunityInScope(o,me))).slice().sort((a,b)=>String(b.createTime).localeCompare(String(a.createTime))).map(o=>({oppId:o.oppId,opp_no:o.opp_no,opp_name:o.opp_name,ownerId:o.owner_user_id||null,ownerName:staffOf(o.owner_user_id)?.name||o.ownerName||'未分配'}))}
+}
+
+/** 报价负责销售最小目录，供代录指定归属，不返回联系方式等人员详情。 */
+export function listQuoteSalesOwners(){
+ const me=operatorNow()
+ if(!canCap(me.role,'quote.create')&&!canCap(me.role,'quote.edit'))return denyCap(me,'quote.edit','选择报价销售负责人')
+ return {code:200,rows:STAFF.filter(person=>['SALES','SALES_DIRECTOR'].includes(person.role)).map(person=>({userId:person.userId,name:person.name}))}
 }
 
 export function saveQuoteCompanies(input) {
@@ -546,12 +604,12 @@ export function deleteQuoteCompany({ id } = {}) {
 export function addQuoteExportLog(quoteNo) {
   const me = operatorNow()
   if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '打印报价单')
-  const q = findQuote(quoteNo)
-  if (!q) return fail(new AppError('Q-4001', `报价单不存在：${quoteNo}`))
-  if (!quoteInScope(q, me)) return denyOutOfScope()
+  const result=getQuote(quoteNo)
+  if(result.code!==200)return result
+  const q=result.data
   const row = {
     id: QUOTE_OPERATION_LOGS.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1,
-    action: 'EXPORT', quoteNo: q.quoteNo, amountInclTaxFen: q.amountInclTaxFen,
+    action: 'EXPORT', quoteNo: q.quoteNo, revisionNo:q.revisionNo, amountInclTaxFen: q.amountInclTaxFen,
     actorId: me.userId, actorName: me.name, actorRole: me.role, createdAt: now(),
   }
   QUOTE_OPERATION_LOGS.push(row)
@@ -614,6 +672,37 @@ export function deleteQuoteModel({ id } = {}) {
   return { code: 200, msg: `已删除型号 ${model.model_code}`, data: clone(model) }
 }
 
+/** 新轴只补全局默认费率；不覆盖既有格或型号例外，不修改历史版本。 */
+function fillNewAxisRates(previousBands, previousLevels) {
+  const at = priceNow(), me = operatorNow()
+  const sourceRows = QUOTE_RATE_MATRIX.filter(row => Number(row.model_id) === 0 && row.status === 'ACTIVE' && row.price_mode === 'RATE_OF_LIST' && Number(row.rate_e6) > 0 && row.effective_at <= at).slice().sort(byEffectiveDesc)
+  let nextId = QUOTE_RATE_MATRIX.reduce((max,row) => Math.max(max,Number(row.id)||0),0)
+  let count = 0
+  for (const band of QUOTE_AGE_BANDS) for (const level of QUOTE_SERVICE_LEVELS) {
+    const history = rateRowsOfCell({modelId:0,ageBand:band.code,levelCode:level.code})
+    if (history.length && previousBands.some(item => item.code === band.code) && previousLevels.some(item => item.code === level.code)) continue
+    if (history.some(row => row.status === 'ACTIVE' && row.effective_at <= at)) continue
+    const candidates = previousBands.slice().sort((a,b) => Math.abs(a.min-band.min)-Math.abs(b.min-band.min) || a.min-b.min)
+    let source = sourceRows.find(row => row.age_band === band.code && row.service_level_code === level.code)
+    for (const old of candidates) {
+      if (source) break
+      source = sourceRows.find(row => row.age_band === old.code && row.service_level_code === level.code)
+    }
+    // 新档位采用当前区间基础费率；无基础配置时使用明确的 1% 初值，绝不以零兜底。
+    source ||= sourceRows.find(row => row.age_band === band.code && row.service_level_code === 'STANDARD')
+    if (!source) for (const old of candidates) {
+      source = sourceRows.find(row => row.age_band === old.code && row.service_level_code === 'STANDARD')
+      if (source) break
+    }
+    QUOTE_RATE_MATRIX.push({id:++nextId,model_id:0,model_code:'',age_band:band.code,service_level_code:level.code,
+      price_mode:'RATE_OF_LIST',rate_e6:source?.rate_e6 || 10000,fixed_unit_price_fen:null,exception_flag:0,exception_reason:null,
+      effective_at:at,version_no:Math.max(0,...history.map(row=>Number(row.version_no)||0))+1,status:'ACTIVE',
+      created_by:me.name,created_at:now(),default_source_id:source?.id || null,auto_default:true})
+    count++
+  }
+  return count
+}
+
 export function saveQuoteAgeBands(input) {
   const me = operatorNow()
   if (!canEditQuoteConfig(me)) return denyCap(me, 'quote.config', '维护使用年限区间')
@@ -628,8 +717,10 @@ export function saveQuoteAgeBands(input) {
     if (!Number.isInteger(r.min) || !Number.isInteger(r.max) || r.min < 1 || r.max < r.min) return invalid('年限起止必须为正整数，且起始年不能大于结束年')
     if (i && r.min <= normalized[i - 1].max) return invalid(`年限区间 ${normalized[i - 1].label} 与 ${r.label} 重叠`)
   }
+  const previousBands = clone(QUOTE_AGE_BANDS)
   QUOTE_AGE_BANDS.splice(0, QUOTE_AGE_BANDS.length, ...normalized)
-  return { code: 200, msg: '使用年限区间已保存', rows: clone(QUOTE_AGE_BANDS) }
+  const defaultsAdded = fillNewAxisRates(previousBands, QUOTE_SERVICE_LEVELS)
+  return { code: 200, msg: defaultsAdded ? `使用年限区间已保存，已补充 ${defaultsAdded} 格默认费率，请检查` : '使用年限区间已保存', defaultsAdded, rows: clone(QUOTE_AGE_BANDS) }
 }
 
 function validatedLevels(input) {
@@ -641,7 +732,6 @@ function validatedLevels(input) {
     if (seen.has(row.code)) throw new Error(`档位编码重复：${row.code}`)
     seen.add(row.code)
   }
-  if (QUOTE_SERVICE_LEVELS.some(level => level.code === 'SPARE') && !seen.has('SPARE')) throw new Error('备件档位 SPARE 不能移除')
   return rows
 }
 function validatedServices(input, levels = QUOTE_SERVICE_LEVELS) {
@@ -657,8 +747,10 @@ export function saveQuoteServiceLevels(input) {
   if (!canEditQuoteConfig(me)) return denyCap(me, 'quote.config', '维护服务档位')
   try {
     const rows = validatedLevels(input?.rows)
+    const previousLevels = clone(QUOTE_SERVICE_LEVELS)
     QUOTE_SERVICE_LEVELS.splice(0, QUOTE_SERVICE_LEVELS.length, ...rows)
-    return { code: 200, msg: '服务档位已保存', rows: clone(rows) }
+    const defaultsAdded = fillNewAxisRates(QUOTE_AGE_BANDS, previousLevels)
+    return { code: 200, msg: defaultsAdded ? `服务档位已保存，已补充 ${defaultsAdded} 格默认费率，请检查` : '服务档位已保存', defaultsAdded, rows: clone(rows) }
   } catch (error) { return invalid(error.message) }
 }
 export function saveQuoteMaintenance(input) {
@@ -667,9 +759,11 @@ export function saveQuoteMaintenance(input) {
   let levels, services
   try { levels = validatedLevels(input?.levels); services = validatedServices(input?.serviceContent, levels) }
   catch (error) { return invalid(error.message) }
+  const previousLevels = clone(QUOTE_SERVICE_LEVELS)
   QUOTE_SERVICE_LEVELS.splice(0, QUOTE_SERVICE_LEVELS.length, ...levels)
+  const defaultsAdded = fillNewAxisRates(QUOTE_AGE_BANDS, previousLevels)
   QUOTE_SERVICE_CONTENT.splice(0, QUOTE_SERVICE_CONTENT.length, ...services)
-  return { code: 200, msg: '维保档位与服务内容模板已保存' }
+  return { code: 200, msg: defaultsAdded ? `维保设置已保存，已补充 ${defaultsAdded} 格默认费率，请检查` : '维保档位与服务内容模板已保存', defaultsAdded }
 }
 export function saveQuoteAppendix(input) {
   const me = operatorNow()
@@ -736,6 +830,7 @@ export function restoreQuoteDefaults() {
   QUOTE_COMPANIES.list.splice(0, QUOTE_COMPANIES.list.length, ...clone(QUOTE_CONFIG_SEED.companies.list))
   Object.keys(QUOTE_POLICY).forEach((key) => delete QUOTE_POLICY[key])
   Object.assign(QUOTE_POLICY, clone(QUOTE_CONFIG_SEED.policy))
+  appendRepairFaultDefaults({codes:QUOTE_REPAIR_CODES,policy:QUOTE_POLICY})
   return { code: 200, msg: '报价配置已恢复默认，现有报价单与操作留痕未受影响' }
 }
 
@@ -777,7 +872,7 @@ export function priceQuoteLines(payload) {
   const mayDiscount = canCap(me.role, 'quote.price')
   let discountBlocked = false
 
-  const asof = now()
+  const asof = priceNow()
   const priced = []
   const outLines = []
   try {
@@ -796,7 +891,7 @@ export function priceQuoteLines(payload) {
          页面要定位「哪一行错了」不该靠解析中文句子。 */
       let one
       try {
-        one = priceOneLine(input, lineNo, quoteType, asof)
+        one = priceOneLine(input, lineNo, quoteType, asof,taxRateBp)
       } catch (e) {
         if (e instanceof AppError) throw new AppError(e.bizCode, e.detail, { ...(e.extra || {}), lineNo })
         throw e
@@ -808,6 +903,8 @@ export function priceQuoteLines(payload) {
       const level = QUOTE_SERVICE_LEVELS.find((x) => x.code === l.levelCode) || null
       const rc = one.meta.repairRow
       outLines.push({
+        taxRateBp:l.taxRateBp,taxFen:l.taxFen,amountExclTaxFen:l.amountExclTaxFen,
+        priceAsOfAt:l.priceAsOfAt,pricedAt:asof,
         lineNo: l.lineNo,
         lineType: l.lineType,
         modelCode: l.modelCode,
@@ -835,12 +932,13 @@ export function priceQuoteLines(payload) {
     const data = {
       lines: outLines,
       summary: {
+        minCoefficientBp: totals.minCoefficientBp, minCoefficientLineNo:totals.minCoefficientLineNo,
         standardAmountTotalFen: totals.standardAmountTotalFen,
         discountAmountFen,
         amountExclTaxFen: totals.amountExclTaxFen,
         taxFen: totals.taxFen,
         amountInclTaxFen: totals.amountInclTaxFen,
-        taxRateBp,
+        taxRateBp, taxRatesBp:totals.taxRatesBp,
       },
     }
     if (discountBlocked) data.priceNotice = '当前角色无改折扣权限，已按原价计算'
@@ -910,20 +1008,30 @@ export function listQuotes(q) {
   const quoteType = pick(query, 'quoteType', 'quote_type')
   if (quoteType) rows = rows.filter((x) => x.quoteType === quoteType)
 
+  const fuzzy=(value,needle)=>String(value||'').toLowerCase().includes(String(needle||'').trim().toLowerCase())
+  if(query.quoteNo)rows=rows.filter(x=>fuzzy(x.quoteNo,query.quoteNo))
+  if(query.project)rows=rows.filter(x=>fuzzy(x.projectName,query.project))
+  if(query.salesOwner)rows=rows.filter(x=>fuzzy(quoteSalesOwner(x).name,query.salesOwner))
+  if (query.customer) rows = rows.filter(x => fuzzy(x.customerName,query.customer))
+  if (query.createdFrom) rows = rows.filter(x => String(x.createTime).slice(0,10) >= query.createdFrom)
+  if (query.createdTo) rows = rows.filter(x => String(x.createTime).slice(0,10) <= query.createdTo)
   const kw = pick(query, 'keyword')
   if (kw) {
     const k = String(kw).toLowerCase().trim()
     rows = rows.filter((x) =>
-      [x.quoteNo, x.customerName, x.oppNo, x.contactName, x.createByName]
+      [x.quoteNo, x.customerName, x.projectName, x.oppNo, x.contactName, x.createByName]
         .some((v) => String(v || '').toLowerCase().indexOf(k) >= 0))
   }
 
   /* 新的在前：createTime 降序，同秒再按单号降序（保证翻页顺序稳定） */
   rows = rows.slice().sort((a, b) =>
-    String(b.createTime).localeCompare(String(a.createTime)) || String(b.quoteNo).localeCompare(String(a.quoteNo)))
+    String(b.updateTime || b.createTime).localeCompare(String(a.updateTime || a.createTime)) || String(b.quoteNo).localeCompare(String(a.quoteNo)))
 
   const page = paginate(rows, query)
-  const out = { code: 200, msg: '操作成功', rows: page.rows.map(clone), total: page.total }
+  const scoped = aliveQuotes().filter(x => quoteInScope(x, me))
+  const stats = {currentTotal:scoped.length,total:scoped.reduce((sum,q)=>sum+1+(q.revisionHistory?.length||0),0),issued:scoped.filter(x=>x.status==='ISSUED').length,accepted:scoped.filter(x=>x.status==='ACCEPTED').length,
+    inFlightAmountFen:scoped.filter(x=>['DRAFT','ISSUED','ACCEPTED'].includes(x.status)).reduce((sum,x)=>sum+Number(x.amountInclTaxFen || 0),0)}
+  const out = { code: 200, msg: '操作成功', rows: page.rows.map(q=>quoteView(q)), total: page.total, stats, filterOptions:{salesOwners:[...new Set(scoped.map(q=>quoteSalesOwner(q).name).filter(name=>!['未分配','-'].includes(name)))]} }
   /* 空态原因（与 listOpportunities 同一套三态规则）：
      只有「范围内一条都没有」时才给字段 —— 页面据此区分「系统真没有」与「不归你看」。
      筛选把结果筛空属于第三种情况（换条件），不给字段，否则页面会把"你搜不到"说成"你没权限"。 */
@@ -937,15 +1045,59 @@ export function listQuotes(q) {
 
 /** 报价单详情。返回副本：页面改表单不等于改库，只有 saveQuote 才落盘 */
 export function getQuote(quoteNo) {
-  const me = operatorNow()
-  if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看报价单')
-  const q = findQuote(quoteNo)
-  if (!q) return fail(new AppError('Q-4001', quoteNo))
-  if (!quoteInScope(q, me)) return denyOutOfScope()
-  /* 越界说「不在你的数据范围内」，不说「不存在」——后者会让人以为单子被删了，
-     与商机/客户两处的文案保持一致。 */
-  if (!quoteInScope(q, me)) return denyOutOfScope()
-  return { code: 200, msg: '操作成功', data: clone(q) }
+  const me=operatorNow()
+  if(!canCap(me.role,'quote.view'))return denyCap(me,'quote.view','查看报价单')
+  const root=quoteRoot(quoteNo)
+  if(!root)return missingQuote(quoteNo)
+  if(!quoteInScope(root,me))return denyOutOfScope()
+  const key=quoteKey(quoteNo),historical=!!key.revision&&key.revision!==Number(root.revisionNo||1)
+  const q=historical?(root.revisionHistory||[]).find(item=>Number(item.revisionNo||1)===key.revision):root
+  if(!q)return fail(new AppError('Q-4001','该修订版不存在'))
+  return {code:200,msg:'操作成功',data:quoteView(q,historical)}
+}
+
+export function listQuoteVersions(quoteNo){
+  const me=operatorNow()
+  if(!canCap(me.role,'quote.view'))return denyCap(me,'quote.view','查看报价历史版本')
+  const root=quoteRoot(quoteNo)
+  if(!root)return missingQuote(quoteNo)
+  if(!quoteInScope(root,me))return denyOutOfScope()
+  return {code:200,rows:[...(root.revisionHistory||[]).map(item=>quoteView(item,true)),quoteView(root)].sort((a,b)=>b.revisionNo-a.revisionNo)}
+}
+
+/** 同一主单号内对比两个已保存版本，沿用详情的范围检查。 */
+export function compareQuoteVersions({fromRef,toRef}={}){
+ const from=getQuote(fromRef);if(from.code!==200)return from
+ const to=getQuote(toRef);if(to.code!==200)return to
+ if(from.data.quoteNo!==to.data.quoteNo)return invalid('只能比较同一报价单的修订版本')
+ if(from.data.revisionNo===to.data.revisionNo)return invalid('请选择两个不同的修订版本')
+ const changes=quoteVersionChanges(from.data,to.data,quoteEnums().data)
+ return {code:200,data:{from:from.data.revisionRef,to:to.data.revisionRef,changes,groups:groupQuoteVersionChanges(changes,from.data,to.data,quoteEnums().data)}}
+}
+
+/** 草稿反复编辑不增修订；发出后改价追加草稿版，原版内容、金额与附页永久归档。 */
+export function createQuoteRevision(quoteNo,{reason,rowVersion}={}){
+  const me=operatorNow()
+  if(!canCap(me.role,'quote.revise'))return denyCap(me,'quote.revise','修订报价单')
+  const q=findQuote(quoteNo)
+  if(!q)return missingQuote(quoteNo)
+  if(!quoteInScope(q,me))return denyOutOfScope()
+  if(!['ISSUED','ACCEPTED','REJECTED','EXPIRED'].includes(q.status))return invalid('只有已发出、客户接受、客户拒绝或过期报价可生成修订版；草稿直接编辑，已转合同或作废单不可修订')
+  if(Number(rowVersion)!==Number(q.rowVersion))return fail(new AppError('Q-2002','报价单已变化，请刷新后重试'))
+  const text=String(reason||'').trim()
+  if(text.length<2)return invalid('修订原因至少 2 个字')
+  let lines,totals,needsPricingRefresh=false
+  try {const priced=q.lines.map((line,index)=>priceOneLine(line,index+1,q.quoteType,priceNow(),q.taxRateBp));lines=priced.map(item=>item.line);totals=summarize(priced,q.taxRateBp)}
+  catch(error){if(!(error instanceof AppError))throw error;lines=clone(q.lines);totals={};needsPricingRefresh=true}
+  const previous=quoteView(q);delete previous.isHistorical
+  q.revisionHistory=[...(q.revisionHistory||[]),previous]
+  q.revisionNo=Number(q.revisionNo||1)+1;q.revisionId=`${q.quoteNo}:${q.revisionNo}`
+  q.revisionReason=text;q.revisionCreatedAt=now();q.revisionBy=me.userId;q.revisionByName=me.name
+  // 新修订记录从草稿开始；不修改归档版状态，不借状态机改变旧版。
+  q.status='DRAFT';q.rowVersion=Number(q.rowVersion||1)+1;q.updateTime=now();q.updateBy=me.userId;q.updateByName=me.name
+  q.lines=lines;Object.assign(q,totals);q.needsPricingRefresh=needsPricingRefresh
+  for(const field of ['appendixSnapshot','companySnapshot','rejectReason','voidReason','issuedAt','acceptedAt','contractedAt'])delete q[field]
+  return {code:200,msg:`已生成 ${q.quoteNo} · v${q.revisionNo} 草稿，原版只读保留`,data:quoteView(q)}
 }
 
 /**
@@ -967,7 +1119,7 @@ export function saveQuote(payload) {
      更不该算出新金额后才发现不让改（那时错误提示已经跑偏了）。 */
   const cur = isCreate ? null : findQuote(quoteNo)
   if (!isCreate) {
-    if (!cur) return fail(new AppError('Q-4001', quoteNo))
+    if (!cur) return missingQuote(quoteNo)
     /* 范围门：读被挡住、写也必须挡 —— 否则「看不到却能改」，用户以为没成功、实际数据已经动了。
        顺序是 能力（上面）→ 范围（这里）→ 业务规则（状态/乐观锁）。 */
     if (!quoteInScope(cur, me)) return denyOutOfScope()
@@ -1021,19 +1173,32 @@ export function saveQuote(payload) {
     }
   }
 
-  // —— 商机：可选；给了就必须存在，oppNo 由商机带出（不接受前端传一个对不上的号） ——
-  let opportunityId = null
-  let oppNo = ''
-  const hasOppKey = 'opportunityId' in d || 'opportunity_id' in d
-  if (hasOppKey) {
-    const rawOpp = pick(d, 'opportunityId', 'opportunity_id')
-    if (rawOpp !== undefined) {
-      const opp = opportunities.find((o) => Number(o.oppId) === Number(rawOpp) && !o.deleted)
-      if (!opp) return fail(new AppError('Q-4006', `opportunityId=${rawOpp}`))
-      opportunityId = opp.oppId
-      oppNo = opp.opp_no
-    }
-  }
+  // 商机选填；未绑定可独立报价，已有绑定仍不可更换或清空。
+  const hasOppKey='opportunityId' in d || 'opportunity_id' in d
+  const rawOpp=hasOppKey?pick(d,'opportunityId','opportunity_id'):cur?.opportunityId
+  const opportunityId=rawOpp==null||rawOpp===''?null:Number(rawOpp)
+  if(cur?.opportunityId && Number(cur.opportunityId)!==opportunityId)return invalid('报价已绑定商机，不可更换或清空')
+  if(rawOpp!=null&&rawOpp!==''&&(!Number.isSafeInteger(opportunityId)||opportunityId<=0))return invalid('关联商机编号无效')
+  const linkedOpp=opportunityId?opportunities.find(o=>Number(o.oppId)===opportunityId&&!o.deleted):null
+  if(opportunityId&&!linkedOpp)return fail(new AppError('Q-4006',`商机不存在或已删除：${opportunityId}`))
+  const oppNo=linkedOpp?.opp_no || ''
+  const sourceLead=leads.find(lead=>Number(lead.leadId)===Number(linkedOpp?.lead_id))
+  const owner=customerOwnerMap[customerCode]
+  const opportunitySnapshot=cur?.opportunitySnapshot || (linkedOpp?{
+    opportunityId:linkedOpp.oppId,opportunityNo:linkedOpp.opp_no,opportunityName:linkedOpp.opp_name,
+    ownerId:linkedOpp.owner_user_id||null,ownerName:staffOf(linkedOpp.owner_user_id)?.name||linkedOpp.ownerName||'未分配',
+    leadId:linkedOpp.lead_id||null,sourceClientId:linkedOpp.client_id||null,leadCode:sourceLead?.leadCode||'',
+    customerCode:customerCode||'',followOwnerId:owner?.followOwnerId||null,signOwnerId:owner?.signOwnerId||null,
+    boundAt:now(),boundBy:me.userId
+  }:null)
+
+  const rawSalesOwner=Object.hasOwn(d,'salesOwnerId')?d.salesOwnerId:cur?.salesOwnerId
+  const manualOwnerId=rawSalesOwner==null||rawSalesOwner===''?null:Number(rawSalesOwner)
+  const manualOwner=manualOwnerId?STAFF.find(person=>person.userId===manualOwnerId&&['SALES','SALES_DIRECTOR'].includes(person.role)):null
+  if(!linkedOpp&&rawSalesOwner!=null&&rawSalesOwner!==''&&!manualOwner)return {...invalid('请选择有效销售负责人'),field:'salesOwnerId'}
+  // 关联商机时只认绑定责任快照，忽略客户端伪造的负责人；无商机允许明确指定。
+  const salesOwnerId=linkedOpp?opportunitySnapshot.ownerId:manualOwnerId
+  const salesOwnerName=linkedOpp?opportunitySnapshot.ownerName:manualOwner?.name||''
 
   /* 单据类型：新建必须给；更新不给就沿用库里的 —— 后面「行类型与单据类型配对」要用它，
      所以必须在取价之前定好，不能等落库时再兜。 */
@@ -1051,8 +1216,8 @@ export function saveQuote(payload) {
     return invalid(`taxRateBp 必须是 0–10000 的整数（基点），收到 ${JSON.stringify(d.taxRateBp)}`)
   }
 
-  const validFrom = String(pick(d, 'validFrom', 'valid_from') || todayStr())
-  const validTo = String(pick(d, 'validTo', 'valid_to') || addDays(validFrom, QUOTE_VALID_DAYS))
+  const validFrom = String(pick(d, 'validFrom', 'valid_from') || cur?.validFrom || todayStr())
+  const validTo = String(pick(d, 'validTo', 'valid_to') || cur?.validTo || addDays(validFrom, VALID_DAYS_BY_TYPE[quoteType]))
   if (validTo < validFrom) return invalid(`validTo（${validTo}）不能早于 validFrom（${validFrom}）`)
 
   // —— 取价 + 算价：整单在这里一次算完，任何一行取不到价就整单失败（不留半张单） ——
@@ -1070,11 +1235,11 @@ export function saveQuote(payload) {
     }
   }
 
-  const asof = now() // 取价基准时点 = 保存时点（原系统 D16 口径）
+  const asof = priceNow() // 取价基准时点 = 保存时点（原系统 D16 口径）
   let lines
   let totals
   try {
-    const priced = rawLines.map((raw, i) => priceOneLine(clone(raw || {}), i + 1, quoteType, asof))
+    const priced = rawLines.map((raw, i) => priceOneLine(clone(raw || {}), i + 1, quoteType, asof,taxRateBp))
     lines = priced.map((p) => p.line)
     totals = summarize(priced, taxRateBp)
   } catch (e) {
@@ -1087,6 +1252,18 @@ export function saveQuote(payload) {
      就留空 —— 不拿客户名去猜联系人） */
   const contactName = String(pick(d, 'contactName', 'contact_name') || (archive && archive.contactName) || '').trim()
   const contactPhone = String(pick(d, 'contactPhone', 'contact_phone') || (archive && archive.contactPhone) || '').trim()
+  const projectName = String(d.projectName ?? cur?.projectName ?? '').trim()
+  if ('projectName' in d && !projectName) return invalid('项目名称必填')
+  if (contactPhone && !/^[0-9-]{7,20}$/.test(contactPhone)) return invalid('电话须为 7–20 位数字或横线')
+  const workOrderNo = quoteType==='REPAIR'?String(d.workOrderNo ?? cur?.workOrderNo ?? '').trim():''
+  let workOrderSnapshot=null
+  if(workOrderNo){
+    const result=getMesWorkOrder(workOrderNo)
+    if(cur?.workOrderNo===workOrderNo)workOrderSnapshot=cur.workOrderSnapshot || (result.code===200?result.data:{workOrderNo,source:'LEGACY'})
+    else if(result.code!==200)return result
+    else workOrderSnapshot=result.data
+    if(customerCode&&workOrderSnapshot.customerCode&&customerCode!==workOrderSnapshot.customerCode)return {...invalid('工单客户与报价客户不一致，请重新选择工单'),field:'workOrderNo'}
+  }
   const remark = String(d.remark || '').trim()
   const companyId = String(pick(d, 'companyId', 'company_id') || (cur && cur.companyId) || QUOTE_COMPANIES.defaultId || '')
   const company = QUOTE_COMPANIES.list.find((x) => x.id === companyId && x.enabled !== false)
@@ -1108,9 +1285,10 @@ export function saveQuote(payload) {
       customerName,
       companyId,
       opportunityId,
-      oppNo,
+      oppNo, opportunitySnapshot, salesOwnerId, salesOwnerName,
       contactName,
       contactPhone,
+      projectName, workOrderNo, workOrderSnapshot,
       validFrom,
       validTo,
       taxRateBp,
@@ -1127,11 +1305,14 @@ export function saveQuote(payload) {
       deleted: 0,
     }
     quotes.unshift(rec)
-    return { code: 200, msg: `已创建 ${no}`, data: clone(rec) }
+    return { code: 200, msg: `已创建 ${no}`, data: quoteView(rec) }
   }
 
   // —— 更新（cur 已在前置校验里取到且确认是草稿）——
   const q = cur
+  q.opportunitySnapshot=opportunitySnapshot
+  q.salesOwnerId=salesOwnerId
+  q.salesOwnerName=salesOwnerName
   q.companyId = companyId
 
   /* 草稿金额变化提示：**只在「输入没变、钱变了」时才给** —— 那说明是费率/价格版本被改过，
@@ -1172,6 +1353,9 @@ export function saveQuote(payload) {
     q.opportunityId = opportunityId
     q.oppNo = oppNo
   }
+  q.projectName = projectName
+  q.workOrderNo = workOrderNo
+  q.workOrderSnapshot = workOrderSnapshot
   q.contactName = contactName
   q.contactPhone = contactPhone
   q.validFrom = validFrom
@@ -1184,7 +1368,8 @@ export function saveQuote(payload) {
   q.updateTime = now()
   q.updateBy = me.userId
   q.updateByName = me.name
-  const saved = clone(q)
+  delete q.needsPricingRefresh
+  const saved = quoteView(q)
   // 提示挂在响应上，不落库：它描述的是「这一次保存发生了什么」，不是单据属性
   if (priceChangeNotice) saved.priceChangeNotice = priceChangeNotice
   return { code: 200, msg: `已保存 ${q.quoteNo}`, data: saved }
@@ -1195,7 +1380,7 @@ export function issueQuote(quoteNo) {
   const me = operatorNow()
   if (!canCap(me.role, 'quote.issue')) return denyCap(me, 'quote.issue', '发出报价单')
   const q = findQuote(quoteNo)
-  if (!q) return fail(new AppError('Q-4001', quoteNo))
+  if (!q) return missingQuote(quoteNo)
   if (!quoteInScope(q, me)) return denyOutOfScope()
 
   /* 顺序：状态 → 明细 → 金额，全部通过才落状态。
@@ -1206,6 +1391,7 @@ export function issueQuote(quoteNo) {
     if (e instanceof AppError) return fail(e)
     throw e
   }
+  if(q.needsPricingRefresh)return invalid('价格配置已有变化，请先编辑并保存本修订版明细后发出')
   if (!q.lines || q.lines.length < 1) {
     return fail(new AppError('Q-2004', `报价单 ${q.quoteNo} 没有明细行，不能发出`))
   }
@@ -1237,8 +1423,9 @@ function moveQuote(quoteNo, opts) {
   if (!canCap(me.role, opts.cap)) return denyCap(me, opts.cap, opts.label)
 
   const q = findQuote(quoteNo)
-  if (!q) return fail(new AppError('Q-4001', quoteNo))
+  if (!q) return missingQuote(quoteNo)
 
+  if (!quoteInScope(q,me)) return denyOutOfScope()
   // 状态先判：状态不允许时，说「原因没填」是误导（先让人看到真正拦住他的那句）
   try {
     assertTransition(q, opts.to)
@@ -1290,8 +1477,9 @@ export function deleteQuote(quoteNo) {
   const me = operatorNow()
   if (!canCap(me.role, 'quote.delete')) return denyCap(me, 'quote.delete', '删除报价单')
   const q = findQuote(quoteNo)
-  if (!q) return fail(new AppError('Q-4001', quoteNo))
+  if (!q) return missingQuote(quoteNo)
   if (!quoteInScope(q, me)) return denyOutOfScope()
+  if(q.revisionHistory?.length)return invalid('已有已发历史版本的报价不可整单删除，请作废当前修订草稿，历史版本将继续保留')
   if (q.status !== EDITABLE) {
     return fail(new AppError('Q-4005',
       `报价单 ${q.quoteNo} 当前状态「${statusLabelOf(q.status)}」（已发出的请走作废）`))
@@ -1311,7 +1499,7 @@ export function listQuotesByOpportunity(oppId) {
   const allRows = aliveQuotes().filter((q) => Number(q.opportunityId) === Number(oppId))
   const rows = allRows
     .filter((x) => quoteInScope(x, me)) // 商机详情的报价记录也不能越界看到不属于自己的单
-    .sort((a, b) => String(b.createTime).localeCompare(String(a.createTime))
+    .sort((a, b) => String(b.updateTime || b.createTime).localeCompare(String(a.updateTime || a.createTime))
       || String(b.quoteNo).localeCompare(String(a.quoteNo)))
   return {
     code: 200,
@@ -1363,7 +1551,7 @@ const byEffectiveDesc = (a, b) => (String(a.effective_at) === String(b.effective
 
 const normalizeEffectiveAt = (v) => {
   const s = String(v || '').trim()
-  if (!s) return now()
+  if (!s) return priceNow()
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return `${s} 00:00:00`
   if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) return s
   return null
@@ -1475,7 +1663,7 @@ function rateRowsOfCell({ modelId, ageBand, levelCode }) {
 export function listRateMatrix(q) {
   const me = operatorNow()
   if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看费率矩阵')
-  const asof = String(pick(q || {}, 'asof') || now())
+  const asof = String(pick(q || {}, 'asof') || priceNow())
   const cells = []
   const pushCell = (modelId, modelCode, ageBand, levelCode) => {
     const history = rateRowsOfCell({ modelId, ageBand, levelCode })
@@ -1608,6 +1796,37 @@ export function saveRateCell(p) {
 
 /* ---------- 维修报价代码：同一套规则（追加版本 / 停用，不删不改） ---------- */
 
+/** Internal fixed-data initializer; composition root invokes through the normal write wrapper. */
+export function saveBuiltinRepairFaults(){const reverted=rollbackCancelledRepairCatalog({models:QUOTE_MODELS,codes:QUOTE_REPAIR_CODES,policy:QUOTE_POLICY,quotes,protectedModels:[...QUOTE_PRICE_LIST,...QUOTE_RATE_MATRIX].map(row=>row.model_code)});return {code:200,...reverted,...appendRepairFaultDefaults({codes:QUOTE_REPAIR_CODES,policy:QUOTE_POLICY})}}
+export function listQuoteRepairFaults(){
+ const me=operatorNow();if(!canCap(me.role,'quote.view'))return denyCap(me,'quote.view','查看故障现象')
+ return {code:200,rows:(QUOTE_POLICY.repair_faults||[]).filter(f=>f.status!=='DELETED').map(f=>({...clone(f),references:QUOTE_REPAIR_CODES.filter(row=>row.status!=='DELETED'&&(row.fault_catalog_id===f.id||normalizeRepairFault(row.fault_symptom)===f.name)).length}))}
+}
+export function saveQuoteRepairFault({id,name}={}){
+ const me=operatorNow();if(!canCap(me.role,'quote.config'))return denyCap(me,'quote.config','维护故障现象')
+ const row=id?(QUOTE_POLICY.repair_faults||[]).find(f=>f.id===Number(id)&&f.status!=='DELETED'):null
+ if(id&&!row)return invalid('故障现象不存在')
+ if(row?.status==='ENABLED')return invalid('请先停用故障现象，再修改')
+ const label=normalizeRepairFault(name);if(label.length<2)return invalid('故障现象至少两个字')
+ if((QUOTE_POLICY.repair_faults||[]).some(f=>f.id!==row?.id&&f.status!=='DELETED'&&f.name.toLowerCase()===label.toLowerCase()))return invalid('故障现象已存在')
+ if(row)row.name=label
+ else{QUOTE_POLICY.repair_faults??=[];QUOTE_POLICY.repair_faults.push({id:Math.max(0,...QUOTE_POLICY.repair_faults.map(f=>f.id))+1,name:label,status:'ENABLED'})}
+ return {code:200,msg:'已保存故障现象'}
+}
+export function setQuoteRepairFaultStatus({id,enabled}={}){
+ const me=operatorNow();if(!canCap(me.role,'quote.config'))return denyCap(me,'quote.config','启停故障现象')
+ if(typeof enabled!=='boolean')return invalid('启用状态无效')
+ const row=(QUOTE_POLICY.repair_faults||[]).find(f=>f.id===Number(id)&&f.status!=='DELETED');if(!row)return invalid('故障现象不存在')
+ row.status=enabled?'ENABLED':'DISABLED';return {code:200,msg:enabled?'已启用':'已停用'}
+}
+export function deleteQuoteRepairFault({id}={}){
+ const me=operatorNow();if(!canCap(me.role,'quote.repair.delete'))return denyCap(me,'quote.repair.delete','删除故障现象')
+ const row=(QUOTE_POLICY.repair_faults||[]).find(f=>f.id===Number(id)&&f.status!=='DELETED');if(!row)return invalid('故障现象不存在')
+ if(row.status==='ENABLED')return invalid('请先停用故障现象，再删除')
+ if(QUOTE_REPAIR_CODES.some(code=>code.status!=='DELETED'&&(code.fault_catalog_id===row.id||normalizeRepairFault(code.fault_symptom)===row.name)))return invalid('故障现象已被维修代码引用，不能删除')
+ row.status='DELETED';return {code:200,msg:'已删除故障现象'}
+}
+
 export function listRepairCodes({ includeHistory = false } = {}) {
   const me = operatorNow()
   if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看维修报价代码')
@@ -1639,9 +1858,9 @@ function nextRepairCode(scope, model) {
   const max = QUOTE_REPAIR_CODES.reduce((value, row) => {
     const code = String(row.repair_code || '')
     const suffix = code.startsWith(prefix) ? code.slice(prefix.length) : code.startsWith(oldPrefix) ? code.slice(oldPrefix.length) : ''
-    return /^\d{4}$/.test(suffix) ? Math.max(value, Number(suffix)) : value
+    return /^\d{3,4}$/.test(suffix) ? Math.max(value, Number(suffix)) : value
   }, 0)
-  return max >= 9999 ? null : prefix + String(max + 1).padStart(4, '0')
+  return max >= 999 ? null : prefix + String(max + 1).padStart(3, '0')
 }
 
 /** 编号预览只读；提交时组合根 reload 后重新生成，预览不占号。 */
@@ -1651,7 +1870,7 @@ export function previewRepairCode({ scope = 'ALL', modelCode = '' } = {}) {
   const model = QUOTE_MODELS.find(m => m.model_code === modelCode && m.status === 'ENABLED')
   if (scope === 'MODEL' && (!model || !model.series_family)) return { ...invalid('请选择有系列的启用型号'), field: 'modelCode' }
   const code = nextRepairCode(scope, model)
-  if (!code) return invalid('该前缀的四位流水已用尽')
+  if (!code) return invalid('该前缀的三位流水已用尽')
   return { code: 200, data: { repairCode: code } }
 }
 
@@ -1673,7 +1892,7 @@ export function saveRepairCode(p) {
   if (scope === 'MODEL' && (!model || (isNew && model.status !== 'ENABLED') || !model.series_family)) return bad('modelCode', '请选择有系列的启用型号')
   if (latest && (scope !== (latest.scope || 'ALL') || (scope === 'MODEL' && modelCode !== latest.model_code))) return bad('modelCode', '追加版本不能改变原代码的适用范围或型号')
   const repairCode = latest ? suppliedCode : nextRepairCode(scope, model)
-  if (!repairCode) return invalid('该前缀的四位流水已用尽')
+  if (!repairCode) return invalid('该前缀的三位流水已用尽')
   const faultSymptom = String(pick(d, 'faultSymptom', 'fault_symptom') || '').trim()
   if (faultSymptom.length < 2) return bad('faultSymptom', '故障现象必填，至少 2 个字')
   const stdPriceFen = Number(pick(d, 'stdPriceFen', 'std_price_fen') ?? (isNew ? 100000 : latest.std_price_fen))
@@ -1690,6 +1909,7 @@ export function saveRepairCode(p) {
     repair_code: repairCode,
     series_code: scope === 'MODEL' ? model.series_family : (latest?.series_code || 'ALL'),
     subsystem_code: latest?.subsystem_code || '', scope, model_code: scope === 'MODEL' ? modelCode : '',
+    fault_catalog_id:(QUOTE_POLICY.repair_faults||[]).find(f=>f.status==='ENABLED'&&f.name===normalizeRepairFault(faultSymptom))?.id||(latest&&normalizeRepairFault(latest.fault_symptom)===normalizeRepairFault(faultSymptom)?latest.fault_catalog_id:null)||null,
     fault_symptom: faultSymptom, work_days_min: Number(daysMin), work_days_max: Number(daysMax),
     std_price_fen: stdPriceFen, effective_at: eff, status: isNew ? 'ENABLED' : 'DISABLED', created_by: me.name, created_at: priceNow(),
   }
