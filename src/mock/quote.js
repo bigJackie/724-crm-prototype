@@ -1806,9 +1806,14 @@ export function saveRateCell(p) {
 
 /** Internal fixed-data initializer; composition root invokes through the normal write wrapper. */
 export function saveBuiltinRepairFaults(){const reverted=rollbackCancelledRepairCatalog({models:QUOTE_MODELS,codes:QUOTE_REPAIR_CODES,policy:QUOTE_POLICY,quotes,protectedModels:[...QUOTE_PRICE_LIST,...QUOTE_RATE_MATRIX].map(row=>row.model_code)});return {code:200,...reverted,...appendRepairFaultDefaults({codes:QUOTE_REPAIR_CODES,policy:QUOTE_POLICY})}}
+function repairCodeReferencesFault(code, fault) {
+  if (Array.isArray(code.fault_catalog_ids)) return code.fault_catalog_ids.includes(fault.id)
+  return code.fault_catalog_id === fault.id || normalizeRepairFault(code.fault_symptom) === fault.name
+}
+
 export function listQuoteRepairFaults(){
  const me=operatorNow();if(!canCap(me.role,'quote.view'))return denyCap(me,'quote.view','查看故障现象')
- return {code:200,rows:(QUOTE_POLICY.repair_faults||[]).filter(f=>f.status!=='DELETED').map(f=>({...clone(f),references:QUOTE_REPAIR_CODES.filter(row=>row.status!=='DELETED'&&(row.fault_catalog_id===f.id||normalizeRepairFault(row.fault_symptom)===f.name)).length}))}
+ return {code:200,rows:(QUOTE_POLICY.repair_faults||[]).filter(f=>f.status!=='DELETED').map(f=>({...clone(f),references:QUOTE_REPAIR_CODES.filter(row=>row.status!=='DELETED'&&repairCodeReferencesFault(row,f)).length}))}
 }
 export function saveQuoteRepairFault({id,name}={}){
  const me=operatorNow();if(!canCap(me.role,'quote.config'))return denyCap(me,'quote.config','维护故障现象')
@@ -1831,7 +1836,7 @@ export function deleteQuoteRepairFault({id}={}){
  const me=operatorNow();if(!canCap(me.role,'quote.repair.delete'))return denyCap(me,'quote.repair.delete','删除故障现象')
  const row=(QUOTE_POLICY.repair_faults||[]).find(f=>f.id===Number(id)&&f.status!=='DELETED');if(!row)return invalid('故障现象不存在')
  if(row.status==='ENABLED')return invalid('请先停用故障现象，再删除')
- if(QUOTE_REPAIR_CODES.some(code=>code.status!=='DELETED'&&(code.fault_catalog_id===row.id||normalizeRepairFault(code.fault_symptom)===row.name)))return invalid('故障现象已被维修代码引用，不能删除')
+ if(QUOTE_REPAIR_CODES.some(code=>code.status!=='DELETED'&&repairCodeReferencesFault(code,row)))return invalid('故障现象已被维修代码引用，不能删除')
  row.status='DELETED';return {code:200,msg:'已删除故障现象'}
 }
 
@@ -1901,8 +1906,25 @@ export function saveRepairCode(p) {
   if (latest && (scope !== (latest.scope || 'ALL') || (scope === 'MODEL' && modelCode !== latest.model_code))) return bad('modelCode', '追加版本不能改变原代码的适用范围或型号')
   const repairCode = latest ? suppliedCode : nextRepairCode(scope, model)
   if (!repairCode) return invalid('该前缀的三位流水已用尽')
-  const faultSymptom = String(pick(d, 'faultSymptom', 'fault_symptom') || '').trim()
-  if (faultSymptom.length < 2) return bad('faultSymptom', '故障现象必填，至少 2 个字')
+  const faultCatalog = QUOTE_POLICY.repair_faults || []
+  const previousFaultIds = latest?.fault_catalog_ids ?? [latest?.fault_catalog_id].filter(Boolean)
+  let faultIds = null
+  let faultSymptom
+  if (Object.hasOwn(d, 'faultIds') || (Array.isArray(latest?.fault_catalog_ids) && !Object.hasOwn(d, 'faultSymptom') && !Object.hasOwn(d, 'fault_symptom'))) {
+    const selected = Object.hasOwn(d, 'faultIds') ? d.faultIds : previousFaultIds
+    if (!Array.isArray(selected) || !selected.length) return bad('faultIds', '请至少选择一个故障现象')
+    faultIds = [...new Set(selected)]
+    const faults = faultIds.map(id => faultCatalog.find(fault => fault.id === id && fault.status !== 'DELETED'))
+    if (faults.some((fault, index) => !fault || (fault.status !== 'ENABLED' && !previousFaultIds.includes(faultIds[index])))) {
+      return bad('faultIds', '请选择启用的故障现象')
+    }
+    faultSymptom = faults.map(fault => fault.name).join('、')
+  } else {
+    // 兼容已有的单故障调用；多选版本只能通过稳定 ID 更新。
+    if (Array.isArray(latest?.fault_catalog_ids)) return bad('faultIds', '请通过故障现象选项保存')
+    faultSymptom = String(pick(d, 'faultSymptom', 'fault_symptom') ?? latest?.fault_symptom ?? '').trim()
+    if (faultSymptom.length < 2) return bad('faultIds', '故障现象必填，至少 2 个字')
+  }
   const stdPriceFen = Number(pick(d, 'stdPriceFen', 'std_price_fen') ?? (isNew ? 100000 : latest.std_price_fen))
   if (!Number.isSafeInteger(stdPriceFen) || stdPriceFen <= 0) return bad('priceYuan', '标准报价必须大于 0 且精确到分')
   const daysMin = d.workDaysMin === undefined ? latest?.work_days_min : d.workDaysMin
@@ -1917,7 +1939,8 @@ export function saveRepairCode(p) {
     repair_code: repairCode,
     series_code: scope === 'MODEL' ? model.series_family : (latest?.series_code || 'ALL'),
     subsystem_code: latest?.subsystem_code || '', scope, model_code: scope === 'MODEL' ? modelCode : '',
-    fault_catalog_id:(QUOTE_POLICY.repair_faults||[]).find(f=>f.status==='ENABLED'&&f.name===normalizeRepairFault(faultSymptom))?.id||(latest&&normalizeRepairFault(latest.fault_symptom)===normalizeRepairFault(faultSymptom)?latest.fault_catalog_id:null)||null,
+    ...(faultIds ? { fault_catalog_ids: faultIds } : {}),
+    fault_catalog_id:faultIds?.[0] ?? (faultCatalog.find(f=>f.status==='ENABLED'&&f.name===normalizeRepairFault(faultSymptom))?.id||(latest&&normalizeRepairFault(latest.fault_symptom)===normalizeRepairFault(faultSymptom)?latest.fault_catalog_id:null)||null),
     fault_symptom: faultSymptom, work_days_min: Number(daysMin), work_days_max: Number(daysMax),
     std_price_fen: stdPriceFen, effective_at: eff, status: isNew ? 'ENABLED' : 'DISABLED', created_by: me.name, created_at: priceNow(),
   }
@@ -1933,7 +1956,8 @@ export function saveRepairCodeCopy({ sourceId, targetModelCode, workDaysMin, wor
   const targetCode = String(targetModelCode || '').trim().toUpperCase()
   if (source.scope === 'MODEL' && source.model_code === targetCode) return { ...invalid('不能复制到源代码适用的型号'), field: 'modelCode' }
   return saveRepairCode({ createNew: true, scope: 'MODEL', modelCode: targetCode,
-    faultSymptom: source.fault_symptom, stdPriceFen: source.std_price_fen,
+    ...(source.fault_catalog_ids ? { faultIds:source.fault_catalog_ids } : { faultSymptom:source.fault_symptom }),
+    stdPriceFen: source.std_price_fen,
     workDaysMin: workDaysMin ?? source.work_days_min, workDaysMax: workDaysMax ?? source.work_days_max,
     effectiveAt: effectiveAt || priceNow() })
 }

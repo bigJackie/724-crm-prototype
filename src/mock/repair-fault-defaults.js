@@ -25,14 +25,19 @@ export function appendRepairFaultDefaults({codes,policy}){
    const kept=canonical.get(item.name)
    if(!kept){canonical.set(item.name,item);continue}
    // Preserve references through alias consolidation, without changing code prices or snapshots.
-   for(const code of codes)if(code.fault_catalog_id===item.id)code.fault_catalog_id=kept.id
+   for(const code of codes){
+    if(code.fault_catalog_id===item.id)code.fault_catalog_id=kept.id
+    if(code.fault_catalog_ids?.includes(item.id)){
+     code.fault_catalog_ids=[...new Set(code.fault_catalog_ids.map(id=>id===item.id?kept.id:id))]
+    }
+   }
    item.status='DELETED';item.merged_into_id=kept.id
   }
   policy.repair_fault_names_normalized=true
  }
  if(policy.repair_fault_versions?.includes('faults-20261110-v1')){bindLegacyFaultReferences(codes,policy);return {added:0}}
  policy.repair_faults??=[];let added=0
- for(const name of new Set([...defaults.map(item=>item.name),...codes.filter(row=>row.status!=='DELETED').map(row=>normalizeRepairFault(row.fault_symptom))].filter(Boolean))){
+ for(const name of new Set([...defaults.map(item=>item.name),...codes.filter(row=>row.status!=='DELETED'&&!row.fault_catalog_ids).map(row=>normalizeRepairFault(row.fault_symptom))].filter(Boolean))){
   if(policy.repair_faults.some(item=>item.name===name))continue
   policy.repair_faults.push({id:Math.max(0,...policy.repair_faults.map(item=>Number(item.id)||0))+1,name,status:'ENABLED'});added++
  }
@@ -44,7 +49,7 @@ export function appendRepairFaultDefaults({codes,policy}){
 function bindLegacyFaultReferences(codes,policy){
  const faults=policy.repair_faults||[]
  for(const code of codes){
-  if(code.fault_catalog_id)continue
+  if(code.fault_catalog_id||code.fault_catalog_ids)continue
   const fault=faults.find(item=>item.status!=='DELETED'&&item.name===normalizeRepairFault(code.fault_symptom))
   if(fault)code.fault_catalog_id=fault.id
  }

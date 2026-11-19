@@ -37,7 +37,7 @@
         <el-form-item v-if="dlg.scope === 'MODEL'" label="型号" required :error="formErrors.modelCode"><el-select v-model="dlg.modelCode" filterable :disabled="dlg.editing" placeholder="选择型号" style="width:100%"><el-option v-for="m in enabledModels" :key="m.id" :label="`${m.model_code} · ${m.model_name}`" :value="m.model_code" /></el-select></el-form-item>
         <el-form-item v-if="!dlg.editing" label="代码预览" required><div class="code-preview">{{ generatedCode || '选择型号后自动生成' }}</div></el-form-item>
         <el-form-item v-else label="报价代码"><span class="mono">{{ dlg.repairCode }}</span></el-form-item>
-        <el-form-item label="故障现象" required :error="formErrors.faultSymptom"><el-select v-model="dlg.faultSymptom" filterable placeholder="选择故障现象" style="width:100%"><el-option v-for="fault in faultOptions" :key="fault.id" :value="fault.name" :label="fault.name"/></el-select></el-form-item>
+        <el-form-item label="故障现象" required :error="formErrors.faultIds"><el-select v-model="dlg.faultIds" multiple filterable placeholder="选择故障现象" style="width:100%"><el-option v-for="fault in visibleFaults" :key="fault.id" :value="fault.id" :label="fault.name"/></el-select></el-form-item>
         <el-form-item label="维修时限" required :error="formErrors.workDays"><div class="range-input"><el-input-number v-model="dlg.workDaysMin" :min="1" :max="365" :precision="0" :controls="false"/><span>至</span><el-input-number v-model="dlg.workDaysMax" :min="1" :max="365" :precision="0" :controls="false"/><span>天</span></div></el-form-item>
         <el-form-item label="标准报价（元/次）" required :error="formErrors.priceYuan"><el-input-number v-model="dlg.priceYuan" :min="0.01" :step="500" :precision="2" style="width:100%"/></el-form-item>
         <el-form-item label="生效时间" :error="formErrors.effectiveAt"><el-date-picker v-model="dlg.effectiveAt" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" format="YYYY-MM-DD HH:mm" :disabled-date="beforeToday" style="width:100%" /></el-form-item>
@@ -86,7 +86,7 @@ const copyDays = reactive({ min: null, max: null })
 const importVisible = ref(false), importStep = ref(0), importFile = ref('')
 const formErrors = ref({})
 const switchingCode = ref('')
-const dlg = reactive({ visible:false, saving:false, editing:false, title:'新增维修报价代码', repairCode:'', faultSymptom:'', priceYuan:1000,
+const dlg = reactive({ visible:false, saving:false, editing:false, title:'新增维修报价代码', repairCode:'', faultIds:[], priceYuan:1000,
   effectiveAt:'', scope:'ALL', modelCode:'', workDaysMin:null, workDaysMax:null })
 const enabledModels = computed(() => models.value.filter(m => m.status === 'ENABLED'))
 const copyTargets = computed(() => enabledModels.value.filter(m => copyRow.value?.scope !== 'MODEL' || m.model_code !== copyRow.value.model_code))
@@ -99,7 +99,8 @@ const filteredRows = computed(() => {
 })
 const pagedRows = computed(() => filteredRows.value.slice((page.value - 1) * 10, page.value * 10))
 watch([keyword, seriesFilter, statusFilter], () => { page.value = 1; nextTick(sizeTable) })
-const faultOptions=ref([])
+const faultOptions=ref([]), retainedFaultIds=ref([])
+const visibleFaults=computed(() => faultOptions.value.filter(fault => fault.status==='ENABLED' || retainedFaultIds.value.includes(fault.id)))
 const beforeToday = d => dateToStr(d) < todayStr()
 const localDateTime = (offset = 0) => beijingTime(new Date(Date.now() + offset))
 const generatedCode = computed(() => {
@@ -121,7 +122,7 @@ function sizeTable() {
 async function load() {
   loading.value = true; loadError.value = ''
   const r = Mock.listRepairCodes(), e = Mock.quoteEnums()
-  faultOptions.value=(Mock.listQuoteRepairFaults().rows||[]).filter(row=>row.status==='ENABLED')
+  faultOptions.value=Mock.listQuoteRepairFaults().rows || []
   loading.value = false
   if (r.code !== 200) { rows.value = []; loadError.value = r.msg; return ElMessage.error(r.msg) }
   rows.value = r.rows || []
@@ -136,15 +137,18 @@ async function refreshData() {
 }
 function openCreate() {
   formErrors.value = {}
-  Object.assign(dlg, { visible:true, saving:false, editing:false, title:'新增维修报价代码', repairCode:'', faultSymptom:'', priceYuan:1000,
+  retainedFaultIds.value = []
+  Object.assign(dlg, { visible:true, saving:false, editing:false, title:'新增维修报价代码', repairCode:'', faultIds:[], priceYuan:1000,
     effectiveAt:localDateTime(), scope:'ALL', modelCode:'', workDaysMin:null, workDaysMax:null })
 }
 function openEdit(row) {
   if (row.status === 'ENABLED') return ElMessage.warning('请先停用，再修改报价代码')
   formErrors.value = {}
+  const previousId = row.fault_catalog_id || faultOptions.value.find(fault => fault.name === normalizeRepairFault(row.fault_symptom))?.id
+  retainedFaultIds.value = row.fault_catalog_ids ?? (previousId ? [previousId] : [])
   const nextAt = beijingTime(new Date(new Date(row.effective_at.replace(' ', 'T') + '+08:00').getTime() + 1000))
   Object.assign(dlg, { visible:true, saving:false, editing:true, title:`追加版本 · ${row.repair_code}`, repairCode:row.repair_code,
-    faultSymptom:normalizeRepairFault(row.fault_symptom), priceYuan:Number(row.std_price_fen)/100, effectiveAt:nextAt > localDateTime(1000) ? nextAt : localDateTime(1000), scope:row.scope || 'ALL',
+    faultIds:[...retainedFaultIds.value], priceYuan:Number(row.std_price_fen)/100, effectiveAt:nextAt > localDateTime(1000) ? nextAt : localDateTime(1000), scope:row.scope || 'ALL',
     modelCode:row.model_code || '', workDaysMin:row.work_days_min, workDaysMax:row.work_days_max })
 }
 function daysError(min, max) {
@@ -153,14 +157,14 @@ function daysError(min, max) {
 function submit() {
   const errors = {}
   if (dlg.scope === 'MODEL' && !dlg.modelCode) errors.modelCode = '请选择型号'
-  if (!faultOptions.value.some(f=>f.name===dlg.faultSymptom)) errors.faultSymptom = '请选择启用的故障现象'
+  if (!dlg.faultIds.length) errors.faultIds = '请至少选择一个故障现象'
   if (!(Number(dlg.priceYuan) > 0)) errors.priceYuan = '标准报价必须大于 0'
   const workDays = daysError(dlg.workDaysMin, dlg.workDaysMax)
   if (workDays) errors.workDays = workDays
   if (!dlg.effectiveAt) errors.effectiveAt = '请选择生效时间'
   formErrors.value = errors
   if (Object.keys(errors).length) return
-  const r = Mock.saveRepairCode({ createNew: !dlg.editing, repairCode: dlg.editing ? dlg.repairCode : undefined, faultSymptom:dlg.faultSymptom,
+  const r = Mock.saveRepairCode({ createNew: !dlg.editing, repairCode: dlg.editing ? dlg.repairCode : undefined, faultIds:dlg.faultIds,
     stdPriceFen:Math.round(Number(dlg.priceYuan)*100), effectiveAt:dlg.effectiveAt, scope:dlg.scope,
     modelCode:dlg.modelCode, workDaysMin:dlg.workDaysMin, workDaysMax:dlg.workDaysMax })
   if (r.code !== 200) { if (r.field) formErrors.value[r.field] = r.msg; else ElMessage.error(r.msg); return }
