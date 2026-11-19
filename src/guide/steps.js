@@ -666,7 +666,7 @@ const QUOTE_FLOW = {
   key:'QUOTE_FLOW', kind:'flow', roleName:'商机与报价闭环', who:'销售、销售负责人和助理',
   summary:'商机录入、报价、修订、签约及报表核对',
   steps:[
-    {route:{path:'/opportunity'},target:'opp-create',placement:'bottom',title:'新建或完善商机',desc:'可直接新建商机，也可从有效线索转入草稿。正式保存按必填项补齐；型号和数量各一项，型号、客户和销售复用现有目录，新老客户类别仍手选。'},
+    {route:{path:'/opportunity'},target:'opp-create',placement:'bottom',title:'新建或完善商机',desc:'可直接新建商机，也可从有效线索转入草稿。项目类别选择维修或维保，正式保存按必填项补齐；型号和数量各一项，型号、客户和销售复用现有目录，新老客户类别仍手选。'},
     {target:'opp-stats',placement:'bottom',title:'分开看预计金额与实际签约',desc:'草稿不计正式预测。未签项目看预计金额，已签项目看实际签约金额，元与万元同时显示，二者不相互覆盖。'},
     {route:{path:'/opportunity/9201'},target:'oppd-quotes',placement:'bottom',title:'从商机发起报价',desc:'报价记录卡片中发起报价，带入客户、项目、销售、型号数量和预计税率。已有明细不自动覆盖，型号有主数据不代表已经配置价格。'},
     {route:{path:'/quote/new',query:{opportunityId:9201}},target:'quote-form',placement:'bottom',title:'核对基本信息',desc:'客户联系人和电话可调整，关联商机首次保存后不可换绑；销售负责人来自责任快照，创建人独立记录。当前商机仍选填。'},

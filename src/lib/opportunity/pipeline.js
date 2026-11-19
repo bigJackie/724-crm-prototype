@@ -1,5 +1,5 @@
 export const PROJECT_STAGES=[{value:'VERIFY',label:'商机验证',probability:10},{value:'QUOTE',label:'报价',probability:30},{value:'NEGOTIATION',label:'商务谈判／投标／合同',probability:50},{value:'DELIVERY',label:'交付',probability:80},{value:'ACCEPTED',label:'验收完成',probability:100}]
-export const PROJECT_TYPES=['维修','维保','检测','销售','框架']
+export const PROJECT_TYPES=['维修','维保']
 export const PROJECT_SOURCES=['公司客户','自主挖掘','股东','市场活动','400','业务合伙人']
 export const CUSTOMER_CATEGORIES=[{value:'INSTALLED_BASE',label:'Installed Base · 存量老客户'},{value:'NEW_LOGO',label:'New logo · 新客户'}]
 export const SIGN_WEEKS=['第一周','第二周','第三周','第四周','第五周']
