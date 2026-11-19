@@ -307,16 +307,21 @@ function onCustomerSelection(value){
 }
 async function onOpportunityPick(id){
   if(!id){form.oppNo='';form.salesOwnerId=null;form.salesOwnerName='';return}
-  const r=Mock.getOpportunity(Number(id));const opp=r.code===200?r.data.opp:oppOptions.value.find(o=>Number(o.oppId)===Number(id));if(!opp)return ElMessage.error(r.msg)
-  form.oppNo=opp.opp_no
-  form.salesOwnerId=opp.owner_user_id||opp.ownerId||null
-  form.salesOwnerName=opp.ownerName||oppOptions.value.find(o=>Number(o.oppId)===Number(id))?.ownerName||'-'
-  if(!form.projectName)form.projectName=opp.opp_name||''
-  if(opp.customerCode){
-    const result=Mock.getCustomer(opp.customerCode)
-    const customer=result.data?.customer||result.data
-    if(result.code===200&&customer?.customerCode){custCache.set(customer.customerCode,customer);if(!custOptions.value.some(c=>c.customerCode===customer.customerCode))custOptions.value.push(customer);form.customerCode=customer.customerCode;onCustomerPick(customer.customerCode)}
+  const r=Mock.getOpportunityQuotePrefill(Number(id))
+  if(r.code!==200){
+    // 助理代录保留最小目录例外，不借绑定读取越界商机详情。
+    const minimal=oppOptions.value.find(o=>Number(o.oppId)===Number(id))
+    if(r.code!==403||!minimal)return ElMessage.error(r.msg)
+    form.oppNo=minimal.opp_no;form.salesOwnerId=minimal.ownerId||null;form.salesOwnerName=minimal.ownerName||'-';return
   }
+  const p=r.data
+  form.oppNo=p.oppNo;form.salesOwnerId=p.salesOwnerId;form.salesOwnerName=p.salesOwnerName
+  form.projectName=p.projectName;form.customerCode=p.customerCode;form.customerName=p.customerName
+  form.contactName=p.contactName;form.contactPhone=p.contactPhone
+  if(p.customerCode){const customer={customerCode:p.customerCode,customerName:p.customerName,contactName:p.contactName,contactPhone:p.contactPhone};custCache.set(p.customerCode,customer);if(!custOptions.value.some(c=>c.customerCode===p.customerCode))custOptions.value.push(customer)}
+  if(!form.lines.length)addLine()
+  const line=form.lines[0]
+  if(form.lines.length===1&&!line.modelCode){line.modelCode=p.modelCode||'';if(p.quantity!=null)line.quantity=p.quantity;if(p.taxRateBp!=null)line.taxPercent=p.taxRateBp/100}
 }
 function toggleMore(row){row.expanded=!row.expanded}
 
@@ -636,19 +641,10 @@ function applyQueryPrefill() {
     }
     return
   }
-  const r = Mock.getOpportunity(Number(oppId))
-  const opp = r.code===200?r.data.opp:oppOptions.value.find(o=>Number(o.oppId)===Number(oppId))
-  if(!opp){ElMessage.error(r.msg);return}
-  form.projectName=opp.opp_name || ''
-  form.opportunityId = opp.oppId
-  form.salesOwnerId=opp.owner_user_id||opp.ownerId||null
-  form.salesOwnerName=opp.ownerName||oppOptions.value.find(o=>o.oppId===opp.oppId)?.ownerName||'-'
-  form.oppNo = opp.opp_no
-  /* 商机上的客户是派生字段（可能为空串：这条商机没有关联线索）。
-     编码为空不算错误 —— 只带名称，让用户在这里确认或手改 */
-  form.customerCode = String(route.query.customerCode || opp.customerCode || '')
-  form.customerName = String(route.query.customerName || opp.customerName || '')
-  if (form.customerCode) onCustomerPick(form.customerCode)
+  const prefill=Mock.getOpportunityQuotePrefill(Number(oppId))
+  if(!type&&prefill.code===200&&prefill.data.quoteType)applyType(prefill.data.quoteType)
+  form.opportunityId=Number(oppId)
+  onOpportunityPick(Number(oppId))
 }
 
 /* ---------- 保存 / 发出 / 删除 ---------- */

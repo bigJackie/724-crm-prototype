@@ -3,11 +3,11 @@
     <el-alert v-if="!canConfig" type="info" :closable="false" show-icon class="mb12" title="当前角色只读：请联系销售负责人或系统管理员维护报价策略。" />
     <div class="policy-grid">
       <el-card shadow="never">
-        <template #header><div class="section-head"><b>默认折扣系数</b><span class="muted">只影响新建明细行</span></div></template>
-        <div class="field"><label>默认系数（%）</label><div class="input-row"><el-input-number v-model="defaultCoef" :min="10" :max="200" :step="5" :controls="false" :disabled="!canConfig" /><el-button type="primary" :disabled="!canConfig" @click="save">保存</el-button></div><div class="tip">高于 100% 表示上浮；低于 100% 的明细需要填写议价理由；低于 50% 的报价不能直接发出，需走特批。</div></div>
+        <template #header><div class="section-head"><b>默认折扣系数</b></div></template>
+        <div class="field"><label title="高于100%为上浮；低于100%须填写议价理由，低于50%须特批">默认系数（%）</label><div class="input-row"><el-input-number v-model="defaultCoef" :min="10" :max="200" :step="5" :controls="false" :disabled="!canConfig" /><el-button type="primary" :disabled="!canConfig" @click="save">保存</el-button></div></div>
       </el-card>
       <el-card shadow="never">
-        <template #header><div class="section-head"><b>对外上浮档</b><span class="muted">快捷按钮会出现在报价明细上</span></div></template>
+        <template #header><div class="section-head"><b>对外上浮档</b></div></template>
         <div class="tiers"><el-tag v-for="(tier,index) in tiers" :key="tier" effect="plain" type="primary">+{{ tier - 100 }}% <el-button link type="danger" :disabled="!canConfig" :aria-label="`删除上浮档 ${tier}`" @click="removeTier(index)">×</el-button></el-tag></div>
         <div class="input-row add-tier"><el-input-number v-model="newTier" :min="1" :max="100" :controls="false" :disabled="!canConfig" placeholder="上浮幅度，如 10" /><span class="muted">%</span><el-button type="primary" :disabled="!canConfig" @click="addTier">添加上浮档</el-button></div>
       </el-card>

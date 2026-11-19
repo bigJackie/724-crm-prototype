@@ -15,7 +15,7 @@
       <template #header>
         <div class="card-head">
           <span class="card-head__title">按人对比</span>
-          <span class="muted">首跟及时率按设置页的首跟时限判定</span>
+
         </div>
       </template>
       <el-table highlight-current-row :data="data.rows" size="small" border>

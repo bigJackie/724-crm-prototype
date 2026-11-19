@@ -1,218 +1,41 @@
 <template>
-  <div>
-    <el-card shadow="never" class="mb12">
-      <el-form :inline="true" size="default">
-        <el-form-item label="阶段">
-          <el-select v-model="q.stage" clearable placeholder="全部" style="width: 130px">
-            <el-option v-for="s in enums.oppStage" :key="s.value" :label="s.label" :value="s.value" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-select v-model="q.status" clearable placeholder="全部" style="width: 120px">
-            <el-option v-for="s in enums.oppStatus" :key="s.value" :label="s.label" :value="s.value" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="统计时段">
-          <el-date-picker v-model="dateRange" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始" end-placeholder="结束" style="width: 230px" />
-        </el-form-item>
-        <el-form-item label="负责人">
-          <el-select v-model="q.owner_user_id" clearable placeholder="全部" style="width: 140px">
-            <el-option v-for="st in enums.staff" :key="st.userId" :label="st.name" :value="st.userId" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="关键词">
-          <el-input v-model="q.keyword" placeholder="商机名称/编号" clearable style="width: 180px" @keyup.enter="reload" />
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :icon="Search" @click="reload">查询</el-button>
-        </el-form-item>
-      </el-form>
-    </el-card>
-
-    <el-row :gutter="12" class="mb12" data-guide="opp-stats">
-      <el-col v-for="c in cards" :key="c.key" :xs="12" :sm="8" :md="3">
-        <el-card shadow="never" class="stat">
-          <div class="stat__label">{{ c.label }}</div>
-          <div class="stat__value">{{ c.value }}</div>
-        </el-card>
-      </el-col>
-    </el-row>
-    <div class="muted mb12">统计时段按商机创建时间筛选；汇总与列表使用相同的阶段、状态、负责人和关键词条件。成单率＝赢单 ÷（赢单＋丢单）。</div>
-
-    <el-card shadow="never">
-      <template #header>
-        <div class="card-head">
-          <span class="card-head__title">商机列表</span>
-          
-        </div>
-      </template>
-
-      <el-table highlight-current-row :data="rows" size="small" border v-loading="loading" data-guide="opp-table">
-        <!-- 空态要分清「本来就没有」和「不归你看」：商机列表已按角色裁范围，
-             助理/工程师看到 0 条时，写「暂无商机」会让人以为系统里真没有 -->
-        <template #empty>
-          <div v-if="!loading" class="opp-empty" data-guide="opp-empty">{{ emptyText }}</div>
-        </template>
-        <el-table-column prop="opp_no" label="商机编号" width="150" />
-        <el-table-column prop="opp_name" label="商机名称" min-width="220" show-overflow-tooltip />
-        <el-table-column label="来源线索" width="100">
-          <template #default="{ row }">
-            <el-button v-if="row.lead_id" link type="primary" @click="goLead(row)">{{ row.leadCode }}</el-button>
-            <span v-else>—</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="阶段" width="100">
-          <template #default="{ row }">
-            <el-tag size="small" effect="plain">{{ row.stageName }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="状态" width="90">
-          <template #default="{ row }">
-            <el-tag size="small" :type="row.statusTagType">{{ row.statusName }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="金额" width="130" align="right">
-          <template #default="{ row }">¥{{ (row.amount || 0).toLocaleString() }}</template>
-        </el-table-column>
-        <el-table-column label="合同金额" width="126" align="right">
-          <template #default="{ row }">
-            <span v-if="row.hasContract">¥{{ (row.contract_amount || 0).toLocaleString() }}</span>
-            <span v-else class="muted">—</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="订单号" width="132">
-          <template #default="{ row }"><span class="mono">{{ row.order_no || '—' }}</span></template>
-        </el-table-column>
-        <el-table-column prop="expect_sign_date" label="预计签约" width="106" />
-        <el-table-column prop="ownerName" label="负责人" width="86" />
-        <el-table-column label="操作" width="90" fixed="right">
-          <template #default="{ row }">
-            <el-button link type="primary" @click="goDetail(row)">详情</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-
-      <el-pagination
-        v-if="total"
-        class="pager"
-        background
-        layout="total, sizes, prev, pager, next"
-        :total="total"
-        v-model:current-page="q.pageNum"
-        v-model:page-size="q.pageSize"
-        :page-sizes="[10, 20, 50]"
-        @current-change="load"
-        @size-change="reload"
-      />
-    </el-card>
-
-  </div>
+ <div>
+  <div class="op-header"><h2>商机列表</h2><div class="op-toolbar"><el-button :icon="Refresh" aria-label="刷新商机" @click="load"/><el-button @click="exportData">导出</el-button><el-button v-if="can('opportunity.create')" type="primary" data-guide="opp-create" @click="formVisible=true">新建商机</el-button></div></div>
+  <div class="op-kpis" data-guide="opp-stats"><el-card v-for="item in cards" :key="item.label" shadow="never"><span>{{ item.label }}</span><OpportunityMoney v-if="item.money" :amount="item.value"/><b v-else>{{ item.value }}</b></el-card></div>
+  <el-card ref="card" shadow="never">
+   <div class="op-filters"><el-input v-model="q.keyword" clearable placeholder="项目／客户／商机编号"/><el-select v-model="q.project_stage" clearable placeholder="项目阶段"><el-option v-for="s in enums.stages" :key="s.value" :label="s.label" :value="s.value"/></el-select><el-select v-model="q.status" clearable placeholder="状态"><el-option v-for="s in statuses" :key="s.value" :value="s.value" :label="s.label"/></el-select><el-select v-model="q.owner_user_id" filterable clearable placeholder="销售"><el-option v-for="s in enums.owners" :key="s.userId" :value="s.userId" :label="s.name"/></el-select>
+   <el-select v-model="q.project_region" clearable placeholder="项目归属"><el-option v-for="r in enums.regions" :key="r" :value="r"/></el-select><el-select v-model="q.project_type" clearable placeholder="项目类别"><el-option v-for="r in enums.types" :key="r" :value="r"/></el-select><el-select v-model="q.customer_category" clearable placeholder="客户类别"><el-option v-for="s in enums.customerCategories" :key="s.value" :value="s.value" :label="s.label"/></el-select><el-date-picker v-model="q.expected_month" type="month" value-format="YYYY-MM" placeholder="预计签约月份"/><el-select v-model="q.expected_week" clearable placeholder="预计签约周"><el-option v-for="w in enums.weeks" :key="w" :value="w"/></el-select><el-button @click="reset">重置</el-button></div>
+   <el-table highlight-current-row row-key="oppId" :data="rows" :max-height="tableHeight" v-loading="loading" empty-text="暂无符合条件的商机" data-guide="opp-table">
+    <el-table-column label="项目／客户" min-width="160" show-overflow-tooltip><template #default="{row}"><el-link type="primary" :underline="false" @click="detail(row)">{{ row.opp_name||'未命名草稿' }}</el-link><div class="op-sub">{{ row.customerName||'—' }}</div><div class="op-sub">{{ row.opp_no }}</div></template></el-table-column>
+    <el-table-column prop="ownerName" label="销售" width="70" show-overflow-tooltip/><el-table-column prop="project_type" label="类别" width="62"/>
+    <el-table-column label="项目阶段" min-width="125" show-overflow-tooltip><template #default="{row}">{{ row.projectStageName }}<div class="op-sub">{{ row.successRate }}%</div></template></el-table-column>
+    <el-table-column label="状态" width="80"><template #default="{row}"><el-tag :type="row.isDraft?'info':row.status==='WIN'?'success':row.status==='LOSE'?'danger':'primary'" size="small">{{ row.statusName }}</el-tag></template></el-table-column>
+    <el-table-column label="金额" min-width="130" align="right"><template #default="{row}"><OpportunityMoney :amount="row.displayAmount"/><div class="op-sub">{{ row.amountLabel }}</div></template></el-table-column>
+    <el-table-column label="预计签约" min-width="95"><template #default="{row}">{{ row.expected_month||'—' }}<div class="op-sub">{{ row.expected_week }}</div></template></el-table-column>
+    <el-table-column label="操作" width="110" fixed="right"><template #default="{row}"><div class="op-actions"><el-button link type="primary" @click="detail(row)">详情</el-button><el-button v-if="can('opportunity.edit')&&row.status!=='LOSE'" link type="primary" @click="edit(row)">编辑</el-button></div></template></el-table-column>
+   </el-table>
+   <el-pagination v-model:current-page="q.pageNum" :page-size="10" :total="total" layout="total, prev, pager, next" class="mt12" @current-change="load"/>
+  </el-card><OpportunityForm v-model="formVisible" :record="editing" @saved="load"/>
+ </div>
 </template>
-
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { Search } from '@element-plus/icons-vue'
-import Mock from '@/mock'
-
-const router = useRouter()
-const enums = ref({ oppStage: [], oppStatus: [] })
-const rows = ref([])
-const total = ref(0)
-const loading = ref(false)
-const summary = ref({})
-const q = reactive({ stage: '', status: '', keyword: '', owner_user_id: null, pageNum: 1, pageSize: 10 })
-const dateRange = ref([])
-/* 后端只在「范围内一条都没有」时给 emptyReason；有数据或筛选筛空时该字段不出现。
-   以前这里还有一段「按角色猜」，字段上线后删掉了 —— 猜出来的是第二套判断，
-   角色一变（比如助理改成能看全部）就会说反话。 */
-const emptyReason = ref('')
-
-const hasFilter = computed(() =>
-  !!(q.stage || q.status || q.keyword || q.owner_user_id || (dateRange.value && dateRange.value.length))
-)
-/* 「暂无商机」= 系统里真的没有；「暂无可查看的商机」= 有，但不在你名下。
-   这两句不能混用：说成前者，用户会以为数据没了，转头找管理员报障。
-   来源只有一个 —— 后端的 emptyReason；页面不再按角色推断。 */
-const EMPTY_OUT_OF_SCOPE = '暂无可查看的商机。商机按负责人分配，如需查看请联系销售负责人。'
-const emptyText = computed(() => {
-  if (hasFilter.value) return '没有符合条件的商机，换个筛选条件试试。'
-  if (emptyReason.value === 'NO_DATA') return '暂无商机。系统里还没有商机记录。'
-  if (emptyReason.value === 'OUT_OF_SCOPE') return EMPTY_OUT_OF_SCOPE
-  /* 无字段 = 有数据或筛选筛空（筛选已在上面处理），只剩「确实没有」这一种 */
-  return '暂无商机。系统里还没有商机记录。'
-})
-
-const rangeQuery = () => {
-  const [s, e] = dateRange.value || []
-  return s ? { startDate: s, endDate: e } : {}
-}
-
-const cards = computed(() => {
-  const s = summary.value || {}
-  return [
-    { key: 'total', label: '商机总数', value: s.total ?? 0 },
-    { key: 'open', label: '进行中', value: s.open ?? 0 },
-    { key: 'win', label: '赢单', value: s.win ?? 0 },
-    { key: 'lose', label: '丢单', value: s.lose ?? 0 },
-    { key: 'winRate', label: '成单率', value: (s.winRate ?? 0) + '%' },
-    { key: 'openAmount', label: '在谈金额', value: '¥' + (s.openAmount ?? 0).toLocaleString() },
-    { key: 'contractAmount', label: '合同金额', value: '¥' + (s.contractAmount ?? 0).toLocaleString() },
-  ]
-})
-
-function load() {
-  loading.value = true
-  const filters = { ...q, ...rangeQuery() }
-  const r = Mock.listOpportunities(filters)
-  rows.value = r.rows || []
-  total.value = r.total || 0
-  emptyReason.value = r.emptyReason || ''
-  summary.value = Mock.reportOpportunity(filters).data || {}
-  loading.value = false
-}
-
-function reload() {
-  q.pageNum = 1
-  load()
-}
-
-function goDetail(row) {
-  router.push({ name: 'opp-detail', params: { id: row.oppId } })
-}
-function goLead(row) {
-  router.push({ name: 'lead-detail', params: { id: row.lead_id } })
-}
-
-onMounted(() => {
-  enums.value = Mock.enums().data
-  load()
-})
+import {computed,nextTick,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue';import {useRoute,useRouter} from 'vue-router';import {Refresh} from '@element-plus/icons-vue';import {ElMessage} from 'element-plus';import * as XLSX from 'xlsx/xlsx.mjs';import Mock from '@/mock';import {canCap} from '@/permissions';import OpportunityForm from './components/OpportunityForm.vue';import OpportunityMoney from './components/OpportunityMoney.vue'
+const route=useRoute(),router=useRouter(),role=Mock.crmMe().data?.role,can=cap=>canCap(role,cap),enums=ref({}),rows=ref([]),total=ref(0),summary=ref({}),loading=ref(false),formVisible=ref(false),editing=ref(null),card=ref(null),tableHeight=ref(400)
+const emptyQuery=()=>({keyword:'',project_stage:'',status:'',owner_user_id:null,project_region:'',project_type:'',customer_category:'',expected_month:'',expected_week:'',pageNum:1,pageSize:10}),q=reactive({...emptyQuery(),...Object.fromEntries(Object.entries(route.query).filter(([key])=>Object.hasOwn(emptyQuery(),key)))})
+const statuses=[{value:'DRAFT',label:'草稿'},{value:'OPEN',label:'进行中'},{value:'WIN',label:'已签约'},{value:'LOSE',label:'丢单'}]
+const cards=computed(()=>[{label:'正式商机',value:summary.value.total||0},{label:'进行中',value:summary.value.open||0},{label:'已签约',value:summary.value.win||0},{label:'预计签约金额',value:summary.value.openAmount||0,money:true},{label:'实际签约金额',value:summary.value.contractAmount||0,money:true}])
+function load(){loading.value=true;const r=Mock.listOpportunities({...q});if(r.code!==200){ElMessage.error(r.msg);loading.value=false;return}rows.value=r.rows;total.value=r.total;summary.value=Mock.reportPipeline({...q}).data;loading.value=false;nextTick(sizeTable)}
+function reset(){Object.assign(q,emptyQuery());load()}
+function detail(row){router.push(`/opportunity/${row.oppId}`)}
+function edit(row){editing.value=row;formVisible.value=true}
+watch(formVisible,value=>{if(!value)editing.value=null})
+watch(()=>[q.keyword,q.project_stage,q.status,q.owner_user_id,q.project_region,q.project_type,q.customer_category,q.expected_month,q.expected_week],()=>{q.pageNum=1;load()})
+function sizeTable(){const table=card.value?.$el.querySelector('.el-table'),content=card.value?.$el.closest('.content');if(table&&content)tableHeight.value=Math.max(160,content.getBoundingClientRect().bottom-table.getBoundingClientRect().top-85)}
+function exportData(){const r=Mock.listOpportunities({...q,pageNum:1,pageSize:Math.max(1,total.value)});if(r.code!==200)return ElMessage.error(r.msg);const data=[['序号','项目归属','项目类别','客户类别','销售','客户名称','项目名称','型号','数量','预计签约金额（元）','实际签约金额（元）','已回款金额（元）','已开票金额（元）','未回款金额（元）','未开票金额（元）','交付负责人','内部商务接口人','项目来源','合伙人名称','预计签约月份','预计签约周','预计回款日期','税率','项目阶段','成功率','备注','销售状态','签约日期','合同／订单号']];const name=id=>enums.value.staff?.find(p=>String(p.userId)===String(id))?.name||'';r.rows.forEach((o,i)=>data.push([i+1,o.project_region,o.project_type,enums.value.customerCategories?.find(c=>c.value===o.customer_category)?.label||'',o.ownerName,o.customerName,o.opp_name,o.model,o.quantity,o.expectedAmount,o.actualAmount,o.receivedAmount,o.invoicedAmount,o.unreceivedAmount,o.uninvoicedAmount,name(o.delivery_owner_id),name(o.business_owner_id),o.project_source,o.partner_name,o.expected_month,o.expected_week,o.expected_payment_date,o.tax_rate_bp==null?'':o.tax_rate_bp/100+'%',o.projectStageName,o.successRate+'%',o.remark,o.statusName,o.sign_date,o.order_no]));const wb=XLSX.utils.book_new(),ws=XLSX.utils.aoa_to_sheet(data);ws['!cols']=data[0].map(()=>({wch:20}));XLSX.utils.book_append_sheet(wb,ws,'Pipeline');XLSX.writeFile(wb,'商机Pipeline.xlsx')}
+onMounted(()=>{enums.value=Mock.opportunityPipelineEnums().data;load();window.addEventListener('resize',sizeTable)});onBeforeUnmount(()=>window.removeEventListener('resize',sizeTable))
 </script>
+<style scoped>.op-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;gap:12px}.op-header h2{font-size:22px;margin:0}.op-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-bottom:16px}.op-kpis :deep(.el-card__body){display:flex;flex-direction:column;gap:9px}.op-kpis span{font-size:12px;color:var(--c-muted)}.op-kpis b{font-size:25px}.op-filters{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}.op-filters>.el-input{width:220px}.op-filters>.el-select{width:130px}.op-filters :deep(.el-date-editor){width:160px;flex-grow:0}.op-sub{font-size:11px;color:var(--c-muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}@media(max-width:1000px){.op-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:650px){.op-kpis{grid-template-columns:1fr 1fr}.op-header{flex-wrap:wrap}}</style>
 
-<style scoped>
-.stat {
-  text-align: center;
-}
-.stat :deep(.el-card__body) {
-  padding: 12px 6px;
-}
-.stat__label {
-  font-size: 12px;
-  color: #909399;
-}
-.stat__value {
-  font-size: 20px;
-  font-weight: 600;
-}
-.mt12 {
-  margin-top: 12px;
-}
-/* 空态一行字，上下留白与报价单列表对齐 */
-.opp-empty {
-  padding: 16px 0;
-  color: var(--c-muted-2);
-  font-size: 13px;
-  line-height: 1.5;
-}
-</style>
+<style scoped>.op-actions{display:flex;align-items:center;gap:4px;white-space:nowrap}.op-actions .el-button+.el-button{margin-left:0}.op-kpis :deep(.op-money){color:var(--el-text-color-primary);font-size:16px}.op-kpis :deep(.op-money b){font-size:18px}.op-kpis> :nth-child(4) :deep(.op-money b){color:var(--el-color-primary)}.op-kpis> :nth-child(5) :deep(.op-money b){color:var(--el-color-success)}</style>
+
+<style scoped>.op-toolbar{display:flex;gap:8px;align-items:center}.op-toolbar .el-button+.el-button{margin-left:0}</style>

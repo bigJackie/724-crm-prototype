@@ -1,17 +1,13 @@
 <template>
   <div>
     <el-card shadow="never">
-      <template #header>
-        <div class="card-head card-head--end">
-          <span class="muted">改配置只影响之后新产生的数据，历史不回溯</span>
-        </div>
-      </template>
+
 
       <el-tabs v-model="tab" tab-position="left" class="dict-tabs">
         <!-- ① 两级来源 -->
         <el-tab-pane label="两级来源" name="source">
           <div class="tab-head">
-            <span class="muted">一级来源共 8 类 + 来源待确认；二级来源挂在对应一级下</span>
+
             <el-button type="primary" :icon="Plus" :disabled="!canDict('SOURCE_L1')" @click="openDict('SOURCE_L1')">新增一级来源</el-button>
           </div>
           <el-table highlight-current-row :data="l1Rows" size="small" border row-key="dict_value" data-guide="dict-table">
@@ -57,7 +53,7 @@
         <!-- ②③④ 单级字典 -->
         <el-tab-pane v-for="d in singleDicts" :key="d.type" :label="d.label" :name="d.type">
           <div class="tab-head">
-            <span class="muted">{{ d.hint }}</span>
+
             <el-button type="primary" :icon="Plus" :disabled="!canDict(d.type)" @click="openDict(d.type)">新增{{ d.label }}</el-button>
           </div>
           <el-table highlight-current-row :data="dictRows[d.type] || []" size="small" border :empty-text="d.emptyText">
@@ -93,15 +89,15 @@
             </el-form-item>
             <el-form-item label="长期无更新自动暂缓（天）">
               <el-input-number v-model="cfg.hold_days" :min="1" :max="365" />
-              <div class="muted">跟进中超过该天数没有任何更新，自动标记为「暂缓跟进」</div>
+
             </el-form-item>
             <el-divider content-position="left">提醒类别</el-divider>
             <div class="alert-grid">
               <div v-for="a in alertItems" :key="a.key" class="alert-item">
                 <el-switch v-model="cfg.alerts[a.key]" />
                 <div>
-                  <div class="alert-item__label">{{ a.label }}</div>
-                  <div class="muted alert-item__desc">{{ a.desc }}</div>
+                  <div class="alert-item__label" :title="a.desc">{{ a.label }}</div>
+
                 </div>
               </div>
             </div>
@@ -118,15 +114,15 @@
             <el-divider content-position="left">提醒方式</el-divider>
             <el-form-item label="站内消息">
               <el-switch v-model="cfg.channels.system" />
-              <div class="muted">原型在打开消息中心时扫描并模拟发送，提醒会显示在站内消息列表</div>
+              <div class="muted">打开消息中心时更新</div>
             </el-form-item>
             <el-form-item label="邮件">
               <el-switch v-model="cfg.channels.email" />
-              <div class="muted">需邮件服务端；当前仅保存配置，不会向外发送</div>
+              <div class="muted">尚未接入，仅保存设置</div>
             </el-form-item>
             <el-form-item label="飞书">
               <el-switch v-model="cfg.channels.feishu" />
-              <div class="muted">需飞书机器人服务端；当前仅保存配置，不会向外发送</div>
+              <div class="muted">尚未接入，仅保存设置</div>
             </el-form-item>
 
             <el-form-item>
@@ -144,16 +140,13 @@
           <span>{{ l1Name(dlg.parent) }}</span>
         </el-form-item>
         <el-form-item label="编码" required>
-          <el-input v-model="dlg.dict_value" :disabled="!!dlg.editing" placeholder="英文编码，如 400_INBOUND" />
+          <el-input v-model="dlg.dict_value" :readonly="!!dlg.editing" placeholder="英文编码，如 400_INBOUND" />
         </el-form-item>
         <el-form-item label="名称" required>
           <el-input v-model="dlg.dict_label" placeholder="显示名称，如 400 转接" />
         </el-form-item>
       </el-form>
-      <div class="muted dlg-tip">
-        编码保存后不可修改（它是指标汇总与历史数据的锚点）。删除语义：内置项停用、新增项隐藏，
-        <b>都不物理删除</b>，历史线索里的该编码仍能解析出中文；同一编码再次保存会恢复启用。
-      </div>
+
       <template #footer>
         <el-button @click="dlg.visible = false">取消</el-button>
         <el-button type="primary" @click="doSaveDict">保存</el-button>
@@ -349,4 +342,8 @@ onMounted(loadAll)
 .empty-tip {
   margin-top: 8px;
 }
+</style>
+
+<style scoped>
+.tab-head{justify-content:flex-end}
 </style>

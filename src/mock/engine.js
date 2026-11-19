@@ -4,7 +4,7 @@
  * 缺条就漏数，而且数字对不上时查不出原因（因为数据看着是通的）。
  * 自检方式：`grep -rn "\.status =" src/mock/` 应该只命中本文件的 applyStatus。
  */
-import { TRANSITIONS, SAME_STATUS_ACTIONS, DEFAULT_CONFIG, statusLabel, ACTION_LABEL, ROLE_LABEL, ACTION_ROLES, STAFF } from './constants.js'
+import { TRANSITIONS, SAME_STATUS_ACTIONS, DEFAULT_CONFIG, statusLabel, ACTION_LABEL, ROLE_LABEL, ACTION_ROLES, STAFF, demoStaff, ARCHIVED_DEMO_USER_IDS } from './constants.js'
 import { statusLogs } from './data.js'
 
 /* ---------- 通用工具 ---------- */
@@ -67,7 +67,9 @@ const readSavedRole = () => {
   try {
     const id = Number(localStorage.getItem(ROLE_KEY))
     if (!id) return null
-    return STAFF.some((s) => Number(s.userId) === id) ? id : null
+    const saved=STAFF.find(s=>Number(s.userId)===id)
+    if(!saved)return null
+    return ARCHIVED_DEMO_USER_IDS.has(id)?demoStaff().find(s=>s.role===saved.role)?.userId||null:id
   } catch (e) {
     // 隐私模式/禁用存储：拿不到就当没记住，不影响本次会话
     return null

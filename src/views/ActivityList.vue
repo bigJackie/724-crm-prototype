@@ -48,7 +48,7 @@
           <el-select v-model="form.source_l2" style="width: 100%">
             <el-option v-for="s in activitySources" :key="s.value" :label="`${s.label}（${l1Name(s.parent)}）`" :value="s.value" />
           </el-select>
-          <div class="muted">只能挂在「线下市场活动」或「合作伙伴」类二级来源下</div>
+
         </el-form-item>
         <el-form-item label="开始日期" required>
           <el-date-picker v-model="form.start_date" type="date" value-format="YYYY-MM-DD" style="width: 100%" />

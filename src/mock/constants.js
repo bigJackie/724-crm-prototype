@@ -258,7 +258,7 @@ export const labelOf = (list, value) => {
   return hit ? hit.label : ''
 }
 
-/** 人员静态表：原型期没有用户中心，用固定 9 人覆盖 7 种角色 */
+/** 人员静态表：当前每角色保留一个演示账号，旧人员仅用于历史引用解析 */
 export const STAFF = [
   { userId: 1001, name: '贝佳俊', dept: '市场品牌部', role: 'MARKET_ADMIN', region: '北京', mobile: '13800001001' },
   { userId: 1002, name: '郝丹雪', dept: '市场品牌部', role: 'MARKET_STAFF', region: '北京', mobile: '13800001002' },
@@ -277,6 +277,10 @@ export const STAFF = [
 
 /* 角色名一律照抄需求文档 5.9 的岗位表，不自创叫法 ——
  * 页面上写「销售总监」而文档写「销售负责人」，评审时会被问「到底几个人在管」。 */
+// 历史人员保留用于解析既有归属/日志；不再作为当前演示账号或新指派选项。
+export const ARCHIVED_DEMO_USER_IDS = new Set([1003,1006,1011,1013])
+export const demoStaff = () => STAFF.filter(person=>!ARCHIVED_DEMO_USER_IDS.has(Number(person.userId)))
+
 export const ROLE_LABEL = {
   SUPER_ADMIN: '系统管理员',
   MARKET_ADMIN: '市场部负责人',

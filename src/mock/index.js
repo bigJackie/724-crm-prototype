@@ -22,6 +22,7 @@ import {
   QUOTE_REPAIR_CODES, QUOTE_SERVICE_CONTENT, QUOTE_INSPECTION_STANDARD, QUOTE_POLICY, QUOTE_OPERATION_LOGS, QUOTE_COMPANIES,
 } from './quote-data.js'
 import * as api from './api.js'
+import * as pipelineApi from './opportunity-pipeline.js'
 import * as report from './report.js'
 import * as workbench from './workbench.js'
 import * as io from './io.js'
@@ -105,7 +106,7 @@ const WRITE_RE =
 
 /* 只读方法：报价单的 quoteEnums / getQuote / listQuotes / listQuotesByOpportunity /
    quoteActions 前缀都命不中 WRITE_RE，天然按只读处理（不会误触发落盘）。 */
-const RAW = { ...api, ...report, ...workbench, ...io, ...msgApi, ...quoteApi, ...mesWorkOrderApi }
+const RAW = { ...api, ...pipelineApi, ...report, ...workbench, ...io, ...msgApi, ...quoteApi, ...mesWorkOrderApi }
 
 /** 只读方法（这些尽管前缀像写，实际不改数据） */
 const READ_ONLY = new Set(['listLeads', 'listFollows', 'listOpportunities', 'listActivities', 'listDict', 'listStaff', 'getLead', 'getOpportunity', 'matchSubject', 'reportOverview', 'reportChannel', 'reportFollow', 'reportFunnel', 'reportOpportunity', 'reportIndustry', 'enums', 'crmMe', 'configApi', 'canDo', 'actionsOf', 'decorateLead', 'missingFields', 'canonicalDictType', 'dictOf', 'isValidOpportunity', 'workbench', 'panelOf', 'scopeOf', 'MSG_TYPE'])
@@ -173,12 +174,14 @@ Object.keys(RAW).forEach((k) => {
   Mock[k] = (...args) => {
     store.reload()
     const r = fn(...args)
-    if (QUOTE_WRITE_ACTIONS.has(k) && r && r.code === 200) {
+    if (r?.code===200 && (QUOTE_WRITE_ACTIONS.has(k) || (k==='saveOpportunitySigning' && r.data?.opp?.signed_quote_ref))) {
       const me = typeof api.crmMe === 'function' ? (api.crmMe().data || {}) : {}
-      const result = r.data || {}
+      const linkedSigning=k==='saveOpportunitySigning'&&r.data?.opp?.signed_quote_ref
+      const result=linkedSigning?(quoteApi.getQuote(r.data.opp.signed_quote_ref).data||{}):(r.data||{})
       QUOTE_OPERATION_LOGS.push({
         id: QUOTE_OPERATION_LOGS.reduce((m, row) => Math.max(m, Number(row.id) || 0), 0) + 1,
-        action: k.replace(/([A-Z])/g, '_$1').toUpperCase(),
+        action: linkedSigning?'CONTRACT_QUOTE_FROM_OPPORTUNITY':k.replace(/([A-Z])/g, '_$1').toUpperCase(),
+        ...(linkedSigning?{opportunityId:r.data.opp.oppId}:{}),
         quoteNo: result.quoteNo || (args[0] && args[0].quoteNo) || (typeof args[0] === 'string' ? args[0] : ''),
         revisionNo:result.revisionNo || null,
         modelCode: result.model_code || '',

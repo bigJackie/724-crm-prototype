@@ -137,6 +137,9 @@ export const CAP_ROLES = {
      商务（BIZ_MANAGER）能读商机（看合同口径的上游），但**不能推进阶段/赢单/丢单** ——
      商务管合同与回款，销售阶段是销售的事实，让商务替他推进等于把过程与结果混成一个人。
      助理只是代录报价，不参与商机结论。 */
+  'opportunity.create': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'],
+  'opportunity.edit': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'],
+  'opportunity.finance': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'BIZ_MANAGER'],
   'opportunity.stage': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],
   'opportunity.win': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],
   'opportunity.lose': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],

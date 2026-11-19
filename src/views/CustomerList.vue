@@ -26,7 +26,7 @@
       <template #header>
         <div class="card-head">
           <span class="card-head__title">客户档案</span>
-          <span class="muted">客户主数据来自 MES，本系统维护归属与联系信息</span>
+
         </div>
       </template>
 

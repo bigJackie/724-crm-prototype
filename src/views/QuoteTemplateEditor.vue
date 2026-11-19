@@ -5,7 +5,7 @@
       <el-form-item v-if="kind === 'service'" label="服务定位"><el-input v-model="template.positioning" type="textarea" :autosize="{minRows:2,maxRows:5}" :disabled="disabled" /></el-form-item>
     </el-form>
     <div class="column-editor">
-      <div class="column-heading"><b>列（表头）</b><span class="muted">宽度 {{ minWidth }}–{{ maxWidth }}，按占宽比例分；改列名会同时改表头</span></div>
+      <div class="column-heading"><b>表头与列宽比例</b></div>
       <div v-for="(column,index) in template.columns" :key="column.key" class="column-row">
         <span class="muted">{{ index + 1 }}</span><el-input v-model="column.label" :disabled="disabled" aria-label="表头名称" />
         <el-input-number v-model="column.width" :min="minWidth" :max="maxWidth" :controls="false" :disabled="disabled" aria-label="列宽比例" />

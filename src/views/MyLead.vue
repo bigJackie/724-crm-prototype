@@ -4,7 +4,7 @@
       <template #header>
         <div class="card-head">
           <span class="card-head__title">我的线索</span>
-          <span class="muted">数据范围：{{ me.scopeText || '—' }}</span>
+
         </div>
       </template>
 

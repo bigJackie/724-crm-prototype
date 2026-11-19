@@ -36,8 +36,8 @@
           </div>
           <div class="kpi__main">
             <div class="kpi__val">{{ m.value }}</div>
-            <div class="kpi__label">{{ m.label }}</div>
-            <div class="kpi__hint">{{ m.hint }}</div>
+            <div class="kpi__label" :title="m.hint">{{ m.label }}</div>
+
           </div>
           <el-icon class="kpi__arrow"><ArrowRight /></el-icon>
         </div>
@@ -110,10 +110,10 @@
               </div>
             </div>
             <el-divider />
-            <div class="winrate">
+            <div class="winrate" title="赢单数 ÷（赢单数＋丢单数）">
               成单率
               <b>{{ data.winRate }}%</b>
-              <span class="muted">= 赢单 ÷（赢单 + 丢单），不含仍在谈的商机</span>
+
             </div>
           </el-card>
         </el-col>
@@ -125,11 +125,7 @@
     <el-card v-else shadow="never">
       <el-result icon="info" :title="data.placeholder.title + '（本期未接入）'" :sub-title="data.placeholder.need + ' 不在本系统内'">
         <template #extra>
-          <div class="ph-body">
-            <p><b>缺什么：</b>{{ data.placeholder.need }}</p>
-            <p><b>为什么缺：</b>{{ data.placeholder.source }}</p>
-            <p><b>下一步：</b>{{ data.placeholder.suggest }}</p>
-          </div>
+
           <el-button type="primary" plain @click="go(data.placeholder.fallback.to, data.placeholder.fallback.query)">
             {{ data.placeholder.fallback.label }}
           </el-button>

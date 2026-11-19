@@ -209,9 +209,7 @@
 
     <!-- 关闭弹窗 -->
     <el-dialog append-to-body v-model="closeVisible" title="关闭线索" width="480px">
-      <el-alert type="warning" :closable="false" show-icon class="mb12">
-        关闭必须填写原因与说明
-      </el-alert>
+
       <el-form label-width="90px">
         <el-form-item label="关闭原因" required>
           <el-select v-model="closeForm.close_reason" placeholder="请选择" style="width: 100%">

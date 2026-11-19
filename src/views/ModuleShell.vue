@@ -3,8 +3,8 @@
     <!-- 模块页头：标题 + 一句话说明 + 右侧操作位 -->
     <div v-if="!mod.ownHead" class="page-head">
       <div>
-        <template v-if="quoteHeader"><h2 class="rate-title">{{ quoteHeader.title }}</h2><p class="rate-sub">{{ quoteHeader.description }}</p></template>
-        <template v-else><div class="page-title">{{ mod.title }}</div><div class="page-sub">{{ mod.desc }}</div></template>
+        <template v-if="quoteHeader"><h2 class="rate-title">{{ quoteHeader.title }}</h2><p v-if="activeTab==='rate'" class="rate-sub">{{ quoteHeader.description }}</p></template>
+        <template v-else><div class="page-title">{{ mod.title }}</div></template>
       </div>
       <div class="page-actions">
         <slot name="actions" />

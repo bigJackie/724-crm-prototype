@@ -13,7 +13,7 @@
             <el-table-column label="启用" width="80"><template #default="{row}"><el-switch :model-value="row.status === 'ENABLED'" :disabled="!canConfig" :aria-label="`切换型号 ${row.model_code} 启用状态`" @change="toggleModel(row,$event)" /></template></el-table-column>
             <el-table-column v-if="canConfig" label="操作" width="140"><template #default="{row}">
               <el-button link type="primary" :disabled="row.status === 'ENABLED'" @click="openModel(row)">修改</el-button>
-              <span :title="row.hasRepairCodes ? '已设置维修报价代码，不能删除' : row.status === 'ENABLED' ? '请先停用型号' : ''"><el-button v-if="canDeleteModel" link type="danger" :disabled="row.status !== 'DISABLED' || row.hasRepairCodes" @click="removeModel(row)">删除</el-button></span>
+              <span :title="row.hasOpportunities ? '已被商机引用，不能删除' : row.hasRepairCodes ? '已设置维修报价代码，不能删除' : row.status === 'ENABLED' ? '请先停用型号' : ''"><el-button v-if="canDeleteModel" link type="danger" :disabled="row.status !== 'DISABLED' || row.hasRepairCodes || row.hasOpportunities" @click="removeModel(row)">删除</el-button></span>
             </template></el-table-column>
           </el-table>
           <el-pagination v-model:current-page="modelPage" :page-size="10" :total="models.length" layout="total, prev, pager, next" class="table-pager" />

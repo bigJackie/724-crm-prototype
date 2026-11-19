@@ -4,7 +4,7 @@
          缺着不提示的话，线索会一直以「同名不同码」的形式重复建档 -->
     <div v-if="needCreditCode" class="credit-tip" data-guide="credit-tip">
       <span class="credit-tip__badge">!</span>
-      <span class="credit-tip__text">已进入商机阶段，请补全统一社会信用代码（客户查重依赖此字段）</span>
+      <span class="credit-tip__text">请补全统一社会信用代码</span>
       <!-- 没编辑权的人点开弹窗也只会在保存时被后端拒（403），所以这里不给按钮，
            直接说明该找谁 —— 少一次「点了没反应/白填一遍」 -->
       <el-button v-if="canEditLeadRow" size="small" type="warning" plain @click="goCreditCode">去补全</el-button>
@@ -56,7 +56,7 @@
           :show-all-levels="false"
           @change="runAction"
         />
-        <span class="next-hint">{{ nextHint }}</span>
+
       </div>
     </el-card>
 
@@ -197,7 +197,7 @@
             <el-button class="mt8" size="small" @click="goOpp">查看商机</el-button>
           </template>
           <el-empty v-else description="未转商机" :image-size="60">
-            <div class="muted">跟进结果选「有意向」「已报价」或「已签约意向」，会自动标记为有效商机，之后可转商机</div>
+
           </el-empty>
         </el-card>
 
@@ -213,7 +213,7 @@
             </el-descriptions>
           </template>
           <el-empty v-else description="未转正式客户" :image-size="60">
-            <div class="muted">成交后可转为正式客户</div>
+
           </el-empty>
         </el-card>
       </el-col>
@@ -348,7 +348,7 @@
           </template>
         </el-row>
       </el-form>
-      <div v-if="editMissing.length" class="edit-tip">保存后仍缺：{{ editMissing.join('、') }}（缺项线索保存后保持「待补全」）</div>
+      <div v-if="editMissing.length" class="edit-tip">保存后仍缺：{{ editMissing.join('、') }}</div>
       <template #footer>
         <el-button @click="edit.visible = false">取消</el-button>
         <el-button type="primary" :loading="edit.loading" @click="doEdit">保存</el-button>
@@ -983,6 +983,7 @@ function submitDlg() {
   if (r.code !== 200) return ElMessage.warning(r.msg)
   ElMessage.success(r.msg)
   dlg.visible = false
+  if(dlg.kind==='CONVERT_OPP'&&r.data?.oppId){router.push({path:'/opportunity/'+r.data.oppId,query:{edit:'1'}});return}
   reload()
 }
 

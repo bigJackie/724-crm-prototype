@@ -9,7 +9,7 @@
         <div class="preview-metric metric-tax"><span class="metric-label">价税分离</span><span>未税 <b>{{ fenToYuanText(q.amountExclTaxFen) }}</b></span><span>税额 <b>{{ fenToYuanText(q.taxFen) }}</b></span></div>
         <div class="preview-metric metric-time"><span class="metric-label">取价时点</span><time>{{ priceAsOf }}</time></div>
       </div><div class="attachment-toolbar no-print"><el-checkbox v-model="withAttach">打印含附页（{{ isMaint?'SLA + ':'' }}验机标准）</el-checkbox></div>
-      <div class="paper-label no-print"><el-tag size="small">客户页</el-tag> 客户交付件 —— {{ docTitle }}</div>
+      <div class="paper-label no-print">客户页</div>
       <div class="sheet-scroll"><div class="sh-root sh-print-area">
         <div class="sh-paper" data-guide="preview-paper">
           <div class="sh-brand-row"><img class="quote-logo" src="/images/quote-logo.png" alt="安芯724"/><span class="sh-quote-no">报价单号 {{ q.quoteNo }} · v{{ q.revisionNo }}</span></div>
@@ -29,13 +29,13 @@
 
         </div>
       </div></div>
-      <div class="no-print mt16"><div class="paper-label"><el-tag type="warning" size="small">内部页</el-tag> 价格依据 —— 销售内部用，不随报价单发给客户</div>
+      <div class="no-print mt16"><div class="paper-label" title="仅供内部查看，不随报价单打印">内部价格依据</div>
         <el-card shadow="never" class="basis-card"><template #header><b>标准单价 · 折扣 · 金额</b></template><div class="basis-summary"><div>折扣前标准合计<b>{{ fenToYuanText(q.standardAmountTotalFen) }}</b></div><div>整单最小折扣<b>{{ q.minCoefficientBp==null?'—':q.minCoefficientBp/100+'%' }} · 第 {{ q.minCoefficientLineNo || '—' }} 行</b></div><div>含税合计<b>{{ fenToYuanText(q.amountInclTaxFen) }}</b></div><div>取价时点<b>{{ priceAsOf }}</b></div></div>
         <el-table highlight-current-row row-key="lineNo" :data="lines" size="small"><el-table-column prop="lineNo" label="行" width="48"/><el-table-column prop="modelCode" label="型号" width="85"/><el-table-column label="标准单价" min-width="110"><template #default="{row}">{{ fenToYuanText(row.unitPriceStdFen) }}</template></el-table-column><el-table-column label="折扣" width="68"><template #default="{row}">{{ row.coefficient }}%</template></el-table-column><el-table-column label="行金额" min-width="110"><template #default="{row}">{{ fenToYuanText(row.lineAmountFen) }}</template></el-table-column><el-table-column label="适用费率 / 价格来源" min-width="190"><template #default="{row}">{{ row.rateText || row.priceSourceType }}<div class="muted">来源 #{{ row.priceSourceRefId }} · {{ row.priceAsOfAt }}</div></template></el-table-column><el-table-column prop="discountReason" label="议价理由" min-width="120" show-overflow-tooltip/></el-table>
         </el-card>
       </div>
       <el-dialog append-to-body v-model="comparison.visible" title="修订版本对比" width="min(1040px,94vw)" class="no-print">
-        <div class="compare-selectors"><el-select v-model="comparison.fromRef" aria-label="对比原版本" @change="loadComparison"><el-option v-for="version in versions" :key="version.revisionRef" :label="`v${version.revisionNo}`" :value="version.revisionRef" :disabled="version.revisionRef===comparison.toRef"/></el-select><span>对比</span><el-select v-model="comparison.toRef" aria-label="对比目标版本" @change="loadComparison"><el-option v-for="version in versions" :key="version.revisionRef" :label="`v${version.revisionNo}`" :value="version.revisionRef" :disabled="version.revisionRef===comparison.fromRef"/></el-select><span class="muted">{{ comparison.rows.length }} 处变化</span></div>
+        <div class="compare-selectors" title="按已保存明细的行号对比；草稿附页使用当前配置"><el-select v-model="comparison.fromRef" aria-label="对比原版本" @change="loadComparison"><el-option v-for="version in versions" :key="version.revisionRef" :label="`v${version.revisionNo}`" :value="version.revisionRef" :disabled="version.revisionRef===comparison.toRef"/></el-select><span>对比</span><el-select v-model="comparison.toRef" aria-label="对比目标版本" @change="loadComparison"><el-option v-for="version in versions" :key="version.revisionRef" :label="`v${version.revisionNo}`" :value="version.revisionRef" :disabled="version.revisionRef===comparison.fromRef"/></el-select><span class="muted">{{ comparison.rows.length }} 处变化</span></div>
         <el-alert v-if="comparison.error" :title="comparison.error" type="error" :closable="false"/>
         <el-table v-else highlight-current-row row-key="id" :data="comparison.rows.slice((comparison.page-1)*10,comparison.page*10)" :max-height="440" empty-text="两个版本的报价内容一致" class="grouped-comparison">
           <el-table-column label="变更对象" min-width="180"><template #default="{row}"><b>{{ row.label }}</b><div class="muted compare-context">{{ row.context }}</div></template></el-table-column>
@@ -47,7 +47,7 @@
           </template></el-table-column>
         </el-table>
         <el-pagination v-if="comparison.rows.length" v-model:current-page="comparison.page" :page-size="10" :total="comparison.rows.length" layout="total, prev, pager, next" class="mt12"/>
-        <div class="muted mt12">按已保存内容对比，明细按行号对应；草稿附页使用当前配置。</div>
+
         <template #footer><el-button @click="comparison.visible=false">关闭</el-button></template>
       </el-dialog>
 

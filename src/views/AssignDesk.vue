@@ -6,7 +6,7 @@
           <template #header>
             <div class="card-head">
               <span class="card-head__title">三维筛选</span>
-              
+
             </div>
           </template>
           <el-form label-position="top" size="default">
@@ -53,7 +53,7 @@
                 <span class="count">（{{ total }} 条）</span>
               </div>
               <div class="head-actions">
-                <span class="muted">已等待按录入时间计算</span>
+
                 <el-button type="primary" :icon="Share" :disabled="!selection.length || !can('lead.assign')" @click="openAssign">
                   批量分配{{ selection.length ? `（${selection.length}）` : '' }}
                 </el-button>
@@ -78,7 +78,7 @@
             <el-table-column label="客户类型" width="92">
               <template #default="{ row }">{{ row.customerTypeName || '—' }}</template>
             </el-table-column>
-            <el-table-column label="已等待" width="76" align="right">
+            <el-table-column label="等待时长" width="76" align="right">
               <template #default="{ row }">
                 <span :class="waitHours(row) > 24 ? 'danger' : ''">{{ waitHours(row) }}h</span>
               </template>

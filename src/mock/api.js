@@ -1,3 +1,4 @@
+import {OPPORTUNITY_SIGNING} from './opportunity-transaction.js'
 /* 业务方法层 —— 线索 / 跟进 / 商机 / 活动 / 字典 / 迁移。
  *
  * 三条硬规则（违反会让数据在不该通过的地方通过）：
@@ -5,6 +6,7 @@
  *  2. 每个写方法先过 guardMsg（乐观锁 + 守卫矩阵），不满足直接 500，不做「尽力而为」
  *  3. 幂等：状态不满足即拒，重复点同一个按钮不会产生第二条记录
  */
+import {pipelineView,filterPipelineRows} from '../lib/opportunity/pipeline.js'
 import {
   LEAD_STATUS,
   STATUS_MAP,
@@ -23,7 +25,7 @@ import {
   INTENT_LEVEL,
   URGENCY,
   REGIONS,
-  STAFF,
+  STAFF, demoStaff, ARCHIVED_DEMO_USER_IDS,
   ROLE_LABEL,
   SCOPE_TEXT,
   ACTION_LABEL,
@@ -247,8 +249,9 @@ const decorateOpp = (o) => {
     leadCode: o.lead_id ? 'LD' + o.lead_id : '',
     /* leadId 是给页面跳转用的数字别名（leadCode 是给人看的编码，两者别混用） */
     leadId: o.lead_id ? Number(o.lead_id) : null,
-    customerCode: (srcLead && srcLead.customer_code) || '',
-    customerName: (srcLead && srcLead.customerName) || '',
+    customerCode: o.customer_code || (srcLead && srcLead.customer_code) || '',
+    ...pipelineView(o),
+    customerName: o.customer_name || (srcLead && srcLead.customerName) || '',
     /* 合同落定信息：只有赢单后才有，未赢单时统一给空值，
        避免前端到处写 o.contract_amount || 0 时把「没签」显示成「0 元」 */
     contract_amount: Number(o.contract_amount || 0),
@@ -435,7 +438,7 @@ export function enums() {
       followResults: FOLLOW_RESULT,
       intentLevels: INTENT_LEVEL,
       regions: REGIONS,
-      staff: STAFF,
+      staff: demoStaff(),
       /* 报表按活动维度筛选要用；活动是业务数据不是字典，只给未删除的 */
       activities: activities.filter((a) => !a.deleted).map((a) => ({ value: a.activityId, label: a.activityName })),
       roles: Object.keys(ROLE_LABEL).map((k) => ({ value: k, label: ROLE_LABEL[k] })),
@@ -450,7 +453,7 @@ export function enums() {
 /* 人员：默认全部启用；active=0 表示已停用（离职/调岗）。
    停用不删除 —— 历史线索的负责人名与分配链要能解析出人。 */
 export const listStaff = () =>
-  STAFF.map((s) => ({ ...s, active: s.active === 0 ? 0 : 1, roleName: ROLE_LABEL[s.role] || s.role }))
+  demoStaff().map((s) => ({ ...s, active: s.active === 0 ? 0 : 1, roleName: ROLE_LABEL[s.role] || s.role }))
 
 export function saveStaff(d) {
   const me = operatorNow()
@@ -559,6 +562,7 @@ export function crmMe() {
 export function saveRole(userId, opts) {
   const s = staffOf(userId)
   if (!s) return { code: 500, msg: '人员不存在' }
+  if(ARCHIVED_DEMO_USER_IDS.has(Number(userId)))return {code:500,msg:'该历史演示账号已归档，请选择当前同角色账号'}
   setCurrentUserId(s.userId, opts)
   return { code: 200, msg: '已切换', data: s }
 }
@@ -826,6 +830,11 @@ export function saveLead(d) {
     const acqErr = checkNotFuture(nextAcq, '获取时间')
     if (acqErr) return { code: 500, msg: acqErr }
 
+    // 所有可能失败的校验先完成，避免报错后仍保存字段和日志。
+    if(data.customer_type&&data.customer_type!==l.customer_type&&!dictOf('CUSTOMER_TYPE').some(x=>x.dict_value===data.customer_type))return {code:500,msg:'客户类型不在字典内：'+data.customer_type}
+    const dupErr=applyCustomerDup(l,data,me)
+    if(dupErr.code!==200)return dupErr
+
     const changed = []
     const diff = []
     EDITABLE.forEach((k) => {
@@ -856,18 +865,6 @@ export function saveLead(d) {
         })
       })
     }
-
-    // 校验字典值合法
-    if (changed.indexOf('customer_type') >= 0 && l.customer_type) {
-      const ok = dictOf('CUSTOMER_TYPE').some((x) => x.dict_value === l.customer_type)
-      if (!ok) return { code: 500, msg: '客户类型不在字典内：' + l.customer_type }
-    }
-
-    // 补全后自动推进：待补全状态补齐必填即直接进入待分配（审核环节已删除）
-    /* 客户查重结论先落地，再判「补全即提交」：
-       顺序反了会出现「理由不合法 → 返回 500，但线索已经被推进到待分配」，等于报错了还改了状态。 */
-    const dupErr = applyCustomerDup(l, data, me)
-    if (dupErr.code !== 200) return dupErr
 
     if (l.status === 'INCOMPLETE' && missingFields(l).length === 0) {
       applyStatus(l, 'SUBMIT_REVIEW', { reason: '必填项补录齐全', operator: me, cfg })
@@ -1433,6 +1430,9 @@ export function convertToOpportunity(id, d) {
     lose_reason: '',
     close_remark: '',
     source_type: 'LEAD',
+    pipeline_version: 1, is_draft: true, rowVersion: 1,
+    customer_name: l.customerName || '', expected_amount: Number(data.amount) || 0,
+    expected_month: String(data.expect_sign_date || '').slice(0, 7),
     create_by: operatorNow().userId,
     createTime: now(),
     lastFollowTime: '',
@@ -1442,7 +1442,7 @@ export function convertToOpportunity(id, d) {
   opportunities.unshift(opp)
   l.opportunity_id = oppId
   applyStatus(l, 'CONVERT_OPP', { reason: '创建商机 ' + opp.opp_no, operator: operatorNow() })
-  return { code: 200, msg: '已转商机 ' + opp.opp_no, data: decorateOpp(opp) }
+  return { code: 200, msg: '已创建商机草稿 ' + opp.opp_no, data: decorateOpp(opp) }
 }
 
 /* ============================================================
@@ -2147,7 +2147,7 @@ export function opportunityInScope(o, me) {
     case 'SALES':
     case 'ASSISTANT':
     case 'ENGINEER':
-      return Number(o.owner_user_id) === uid
+      return Number(o.owner_user_id) === uid || (['SALES','ASSISTANT'].includes(me.role)&&Number(o.create_by)===uid)
     case 'SALES_DIRECTOR': {
       // 未分配商机（owner 为空）与线索同口径：待认领的归口给销售负责人
       if (o.owner_user_id === null || o.owner_user_id === undefined || o.owner_user_id === '') return true
@@ -2165,21 +2165,7 @@ export function listOpportunities(q) {
   let rows = opportunities.filter((o) => !o.deleted)
   // 范围裁剪在**查询出口**做，数组本身保持全量
   rows = rows.filter((o) => opportunityInScope(o, me))
-  const stage = pick(query, 'stage')
-  if (stage) rows = rows.filter((o) => o.stage === stage)
-  const status = pick(query, 'status')
-  if (status) rows = rows.filter((o) => o.status === status)
-  const ownerId = pick(query, 'owner_user_id')
-  if (ownerId) rows = rows.filter((o) => Number(o.owner_user_id) === Number(ownerId))
-  const kw = pick(query, 'keyword')
-  if (kw) {
-    const k = String(kw).toLowerCase()
-    rows = rows.filter((o) => String(o.opp_name || '').toLowerCase().includes(k) || String(o.opp_no || '').toLowerCase().includes(k))
-  }
-  const tStart = pick(query, 'startDate', 'time_start')
-  if (tStart) rows = rows.filter((o) => String(o.createTime || '') >= String(tStart))
-  const tEnd = pick(query, 'endDate', 'time_end')
-  if (tEnd) rows = rows.filter((o) => String(o.createTime || '') <= String(tEnd) + ' 23:59:59')
+  rows=filterPipelineRows(rows.map(o=>({...o,customerName:o.customer_name||findLead(o.lead_id)?.customerName||''})),query)
   rows = rows.slice().sort((a, b) => (String(a.createTime) < String(b.createTime) ? 1 : -1))
   const page = paginate(rows, query)
   const out = { ...page, rows: page.rows.map(decorateOpp) }
@@ -2245,19 +2231,21 @@ export function saveOpportunityStage(id, d) {
     if (amtErr) return { code: 500, msg: amtErr }
   }
   const before = o.stage
+  if(o.pipeline_version)return {code:500,msg:'请在商机详情更新项目阶段'}
   o.stage = stage
   if (data.amount !== undefined) o.amount = Number(data.amount) || 0
   if (data.expect_sign_date !== undefined) o.expect_sign_date = String(data.expect_sign_date || '')
   return { code: 200, msg: `阶段已推进：${labelOf(OPP_STAGE, before) || '—'} → ${labelOf(OPP_STAGE, stage)}`, data: decorateOpp(o) }
 }
 
-export function winOpportunity(id, d) {
+export function winOpportunity(id, d, transaction) {
   const data = clone(d || {})
   const me = operatorNow()
   if (!canCap(me.role, 'opportunity.win')) return denyCap(me, 'opportunity.win', '商机赢单')
   const o = findOpp(id)
   if (!o) return { code: 500, msg: '商机不存在' }
   if (!opportunityInScope(o, me)) return oppWriteDeny(me)
+  if(o.pipeline_version&&transaction!==OPPORTUNITY_SIGNING)return {code:500,msg:'请在商机详情登记签约'}
   if (o.status === 'WIN') return { code: 500, msg: '该商机已赢单' }
   if (o.status === 'LOSE') return { code: 500, msg: '该商机已丢单，不可再赢单' }
   if (data.amount !== undefined) {
@@ -2293,17 +2281,19 @@ export function winOpportunity(id, d) {
   return { code: 200, msg: '已赢单，线索状态已回写「已完成」；请继续办理转客户', data: decorateOpp(o) }
 }
 
-export function loseOpportunity(id, d) {
+export function loseOpportunity(id, d, transaction) {
   const data = clone(d || {})
   const me = operatorNow()
   if (!canCap(me.role, 'opportunity.lose')) return denyCap(me, 'opportunity.lose', '商机丢单')
   const o = findOpp(id)
   if (!o) return { code: 500, msg: '商机不存在' }
   if (!opportunityInScope(o, me)) return oppWriteDeny(me)
+  if(o.pipeline_version&&transaction!==OPPORTUNITY_SIGNING)return {code:500,msg:'请在商机详情登记丢单'}
   if (o.status !== 'OPEN') return { code: 500, msg: '该商机已结束' }
   const reason = String(data.lose_reason || '').trim()
   if (!reason) return { code: 500, msg: '丢单必须选择原因' }
   o.status = 'LOSE'
+  o.rowVersion=Number(o.rowVersion||1)+1
   o.stage = 'LOSE'
   o.lose_reason = reason
   o.close_remark = String(data.close_remark || '')

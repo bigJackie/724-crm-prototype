@@ -6,13 +6,10 @@
           <template #header>
             <div class="card-head">
               <span class="card-head__title">下载模板</span>
-              <span class="muted">按模板填，列顺序可调</span>
+
             </div>
           </template>
-          <p class="desc">
-            模板含 {{ colCount }} 列，其中 {{ requiredColCount }} 列必填，另有「联系方式」手机 / 邮箱 / 微信至少填一项。
-            第二个工作表是字段说明，写了每列的可选值。客户/公司名称可留空，导入后按缺项进「待补全」。
-          </p>
+          <p class="desc">联系方式至少填写手机、邮箱或微信中的一项。</p>
           <el-button type="primary" :icon="Download" @click="downloadTemplate">下载导入模板 .xlsx</el-button>
           <el-button :icon="Document" @click="downloadExample">下载含 20 条示例的文件</el-button>
           <el-button :icon="Download" @click="exportCurrent">导出当前线索</el-button>
@@ -59,7 +56,7 @@
             </div>
           </template>
 
-          <el-empty v-if="!checked" description="还没有文件，先在左侧选一个" :image-size="70" />
+          <el-empty v-if="!checked" description="请选择导入文件" :image-size="70" />
 
           <template v-else>
             <el-alert v-if="checked.headerError" type="error" :closable="false" show-icon :title="checked.headerError" />
@@ -124,7 +121,7 @@
           <template #header>
             <div class="card-head">
               <div class="head-right">
-                <span class="muted">本次会话内的导入批次</span>
+
                 <el-button
                   v-if="records.length"
                   link

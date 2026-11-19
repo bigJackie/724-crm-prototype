@@ -21,7 +21,7 @@ const CLOSURE = {
   key: 'CLOSURE',
   roleName: '完整业务闭环',
   who: '任意角色',
-  summary: '从线索进来到成交转客户，一条线走完 20 步',
+  summary: '从线索登记、销售跟进到商机签约与客户建档',
   steps: [
     {
       route: { path: '/workbench' },
@@ -36,7 +36,7 @@ const CLOSURE = {
       placement: 'bottom',
       title: '② 登记线索：必填 7 项',
       desc: '7 项必填带红色星号：联系人、联系方式（先选电话/邮箱/微信，再填值）、来源渠道、获取时间、行业、区域、需求描述。客户/公司名称不强制——一线常常先拿到联系人和电话，名称后面才补得出来。',
-      op: '缺项也能保存，但系统会要求指定「补全责任人 + 补全时限」，线索进入「待补全」。',
+      op: '缺项也能保存，但系统会要求指定补全责任人，补全时限选填，线索进入「待补全」。',
     },
     {
       target: 'create-extra',
@@ -102,8 +102,8 @@ const CLOSURE = {
       target: 'my-list',
       placement: 'bottom',
       title: '⑪ 写跟进：这一步决定能不能转商机',
-      desc: '跟进记录含跟进时间、方式、沟通对象、沟通摘要、客户需求、商机判断、跟进结果、下一步计划、下次跟进时间。',
-      op: '「商机判断」选「有意向」会自动把线索标记为有效商机 —— 这是后续「转商机」按钮解锁的前提，最容易漏。',
+      desc: '跟进记录含跟进时间、方式、沟通对象、沟通摘要、客户需求、跟进结果、下一步计划、下次跟进时间。',
+      op: '跟进结果选「有意向」「已报价」或「已签约意向」会自动标记有效商机 —— 这是后续「转商机」按钮解锁的前提，最容易漏。',
     },
     {
       route: { path: '/lead/9105' },
@@ -132,36 +132,36 @@ const CLOSURE = {
       placement: 'bottom',
       title: '⑮ 转商机 / 关联已有商机',
       desc: '线索必须「已标记有效商机 + 跟进中」才能转商机。如果这个客户已经有一笔在谈商机，用「关联已有商机」直接挂过去，不重复建。',
-      op: '转商机后线索进「已转商机」，商机阶段从「确认需求」开始往前推。',
+      op: '转商机后先生成待完善的商机草稿；补齐项目、客户、单组型号数量、预计金额与签约月周等字段后正式保存。',
     },
     {
       route: { path: '/opportunity' },
       target: 'opp-stats',
       placement: 'bottom',
-      title: '⑯ 商机统计：数量 / 状态 / 成单率 / 合同金额',
-      desc: '七个指标：商机总数、进行中、赢单、丢单、成单率（赢单 ÷ 赢单丢单之和）、在谈金额、合同金额。可按统计时段与负责人筛。',
+      title: '⑯ 商机统计：数量 / 预计金额 / 实际签约',
+      desc: '列表展示正式商机、进行中、已签约、未签预计金额和实际签约金额。完整看板在「报表分析 → 商机分析」，草稿不计正式预测。',
     },
     {
       target: 'opp-table',
       placement: 'bottom',
       title: '⑰ 商机列表与合同信息',
-      desc: '每行显示金额、合同金额与订单号。点「详情」进商机页推进阶段：确认需求 → 报价 → 投标 → 中标，也可以直接赢单或丢单。',
-      op: '丢单必须选原因；赢单要填成交金额、签约日期、合同金额，订单号留空会自动生成。',
+      desc: '列表按项目/客户展示，详情中推进商机验证10% → 报价30% → 商务谈判/投标/合同50% → 交付80% → 验收完成100%。签约结果与项目进度分别记录。',
+      op: '点「登记签约」填写实际签约金额和日期；选择当前已接受报价会自动带出金额并锁定修订。丢单另行填写原因并确认。',
     },
     {
       route: { path: '/opportunity/9203' },
       target: 'oppd-info',
       placement: 'bottom',
-      title: '⑱ 赢单之后：合同落定',
-      desc: '赢单会记录合同金额、订单号、签约日期，并回写线索状态为「已完成」；订单号同时落到线索档案，两条记录的编号一致。这一步之后商机统计的「合同金额」才有数。',
+      title: '⑱ 登记签约：锁定金额与报价修订',
+      desc: '登记签约记录实际金额、合同/订单号及日期，来源线索回写为已完成；签约不会覆盖原预计金额。后续仍可推进交付、验收与登记款票。',
       op: '赢单不等于转客户 —— 客户档案要单独办理。',
     },
     {
       route: { path: '/lead', query: { tab: 'pool', status: 'COMPLETED' } },
       target: 'pool-table',
       placement: 'bottom',
-      title: '⑲ 转客户：选商务承接人',
-      desc: '把状态筛成「已完成」，打开赢单那条线索的档案，点「转客户」。只有「已完成」且商机是赢单的线索能转，转的时候必须选商务承接人。',
+      title: '⑲ 赢单后办理客户建档',
+      desc: '把状态筛成「已完成」，打开赢单那条线索的档案，点「转客户」。只有「已完成」且商机是赢单的线索能转，转客户时按信用代码查重，商务承接人不强制填写。',
       op: '同一客户第二次成交会归并到已有客户档案，不重复建档；两条线索的来源记录各自保留，渠道贡献仍按触达次数算。',
     },
   ],
@@ -206,7 +206,7 @@ const FEATURES = {
       target: 'tabbtn-funnel',
       placement: 'bottom',
       title: '⑤ 报表四：转化漏斗',
-      desc: '登记 → 有效线索 → 销售跟进 → 有效商机 → 正式商机，五个阶段严格嵌套（后一阶段是前一阶段子集），每段有转化率与流失原因。',
+      desc: '登记 → 已分配 → 销售跟进 → 有效商机 → 正式商机，五个阶段严格嵌套（后一阶段是前一阶段子集），每段有转化率与流失原因。',
     },
     {
       route: { path: '/settings', query: { tab: 'dict' } },
@@ -268,7 +268,7 @@ export const ROLE_GUIDES = [
   {
     key: 'MARKET_STAFF',
     roleName: '市场部人员',
-    who: '郝丹雪 / 祁丹雪',
+    who: '郝丹雪',
     summary: '录线索、补信息、盯自己被驳回的',
     steps: [
       {
@@ -376,7 +376,7 @@ export const ROLE_GUIDES = [
   {
     key: 'SALES',
     roleName: '销售人员',
-    who: '卢聪 / 陈志远',
+    who: '卢聪',
     summary: '接收线索、跟进、转商机、推到成交',
     steps: [
       {
@@ -397,8 +397,8 @@ export const ROLE_GUIDES = [
       {
         target: 'my-list',
         placement: 'bottom',
-        title: '写跟进时把「商机判断」填上',
-        desc: '填「有意向」后线索才会被标记为有效商机，之后「转商机」按钮才可以点。这是最容易漏的一步。',
+        title: '写跟进时记录有效结果',
+        desc: '跟进结果选择有意向、已报价或已签约意向，会自动形成有效商机判断；转商机还需补齐信用代码并满足当前状态。',
         op: '记得设「下次跟进时间」，到期会提醒，超期会进报表三的红区。',
       },
       {
@@ -418,8 +418,8 @@ export const ROLE_GUIDES = [
         route: { path: '/opportunity' },
         target: 'opp-table',
         placement: 'bottom',
-        title: '推进商机：确认需求 → 报价 → 投标 → 中标',
-        desc: '阶段只能往前推。丢单必须选原因，赢单要填成交金额和合同金额。',
+        title: '推进商机与登记签约',
+        desc: '先完善正式商机，再推进报价和商务阶段；登记签约后继续交付与验收。选择已接受报价时，实际签约金额必须与该修订一致。',
       },
       {
         /* 商机详情是独立路由，不补 route 会停在列表页，锚点找不到 */
@@ -427,7 +427,7 @@ export const ROLE_GUIDES = [
         target: 'oppd-info',
         placement: 'bottom',
         title: '赢单后回线索档案转客户',
-        desc: '赢单只把线索写成「已完成」，客户档案要单独办理：回到线索档案点「转客户」，选商务承接人。',
+        desc: '赢单只把线索写成「已完成」，客户档案要单独办理：回到来源线索档案点「转客户」，按信用代码查重建档或关联已有客户。',
       },
     ],
   },
@@ -461,8 +461,8 @@ export const ROLE_GUIDES = [
         route: { path: '/opportunity' },
         target: 'opp-stats',
         placement: 'bottom',
-        title: '商机成单率与合同金额',
-        desc: '按统计时段看团队整体成单率、在谈金额、已签合同金额。调整筛选的负责人可以看单人。',
+        title: '商机预计与实际签约金额',
+        desc: '商机列表看当前数量和金额；完整分析在「报表分析 → 商机分析」，支持销售、归属、类别、预计签约月周和六个维度 TAB。',
       },
     ],
   },
@@ -477,14 +477,14 @@ export const ROLE_GUIDES = [
         target: 'nav-workbench',
         placement: 'right',
         title: '商务面板说明',
-        desc: '合同、回款、续约数据在合同系统里，本期没有接过来。面板保留入口，当前用下面的方式查承接记录。',
+        desc: '商机详情可手工登记累计回款、开票和预计回款日期；真实合同、银行流水和续约系统尚未接入。可以通过下方步骤核对当前经营记录。',
       },
       {
         route: { path: '/lead', query: { tab: 'pool', status: 'COMPLETED' } },
         target: 'pool-filter',
         placement: 'bottom',
         title: '从「已完成」筛出待承接客户',
-        desc: '已完成的线索里，商机赢单的才能转客户。打开档案能看到客户编号、商务承接人、合作起始日。',
+        desc: '已完成的线索里，商机赢单的才能转客户。打开档案可核对客户编码、订单号和来源记录。',
       },
       {
         route: { path: '/opportunity' },
@@ -496,15 +496,19 @@ export const ROLE_GUIDES = [
       {
         target: 'opp-stats',
         placement: 'bottom',
-        title: '按客户或时段查已签金额',
+        title: '核对实际签约金额',
         desc: '商机统计的「合同金额」只算已赢单且落定合同的，在谈金额不能拿来当已签。',
+      },
+      {
+        route:{path:'/opportunity/9203'},target:'oppd-actions',placement:'bottom',
+        title:'更新累计回款与开票',desc:'已签约商机可点「更新款票」，分别登记累计回款和开票。未回款、未开票按实际签约金额倒算；未登记与零区分，更新记录会留痕。',
       },
     ],
   },
   {
     key: 'ENGINEER',
     roleName: '工程师',
-    who: '郑工 / 吴工',
+    who: '郑工',
     summary: '现场服务看客户与设备信息，工单与报告在 Case 系统',
     steps: [
       {
@@ -513,7 +517,7 @@ export const ROLE_GUIDES = [
         placement: 'right',
         title: '工程师面板的入口在这里',
         desc: '按需求 5.10，工程师登录应看到「待处理工单、待跟进客户、待上传报告」。工单与报告数据在 Case / K2 系统，CRM 里只保留入口。',
-        op: '切身份到「郑工 / 吴工」即可看到这个面板。',
+        op: '切身份到「郑工」即可看到这个面板。',
       },
       {
         target: 'sidebar-user',
@@ -624,15 +628,15 @@ export const ROLE_GUIDES = [
   {
     key: 'ASSISTANT',
     roleName: '销售助理',
-    who: '韩雪 / 周涛',
-    summary: '接手市场派来的线索，电话核实后再交给销售',
+    who: '韩雪',
+    summary: '接手销售负责人派来的线索，电话核实后再交给销售',
     steps: [
       {
         route: { path: '/workbench' },
         target: 'todos',
         placement: 'right',
         title: '派给你的核实任务',
-        desc: '市场部把线索派给你后，这里会出现待接收提醒，铃铛也会有消息。',
+        desc: '销售负责人把线索派给你后，这里会出现待接收提醒，铃铛也会有消息。',
       },
       {
         route: { path: '/assign', query: { tab: 'my' } },
@@ -646,7 +650,7 @@ export const ROLE_GUIDES = [
         placement: 'bottom',
         title: '核实完转交给销售',
         desc: '在线索档案点「转交」选对应销售。状态不变，只换负责人，跟进记录全部带过去。',
-        op: '北京、深圳两地助理各负责本区域的线索。',
+        op: '核实记录保留原操作人与时间，转交不会清空历史。',
       },
       {
         target: 'sidebar-user',
@@ -658,11 +662,30 @@ export const ROLE_GUIDES = [
   },
 ]
 
+const QUOTE_FLOW = {
+  key:'QUOTE_FLOW', kind:'flow', roleName:'商机与报价闭环', who:'销售、销售负责人和助理',
+  summary:'商机录入、报价、修订、签约及报表核对',
+  steps:[
+    {route:{path:'/opportunity'},target:'opp-create',placement:'bottom',title:'新建或完善商机',desc:'可直接新建商机，也可从有效线索转入草稿。正式保存按必填项补齐；型号和数量各一项，型号、客户和销售复用现有目录，新老客户类别仍手选。'},
+    {target:'opp-stats',placement:'bottom',title:'分开看预计金额与实际签约',desc:'草稿不计正式预测。未签项目看预计金额，已签项目看实际签约金额，元与万元同时显示，二者不相互覆盖。'},
+    {route:{path:'/opportunity/9201'},target:'oppd-quotes',placement:'bottom',title:'从商机发起报价',desc:'报价记录卡片中发起报价，带入客户、项目、销售、型号数量和预计税率。已有明细不自动覆盖，型号有主数据不代表已经配置价格。'},
+    {route:{path:'/quote/new',query:{opportunityId:9201}},target:'quote-form',placement:'bottom',title:'核对基本信息',desc:'客户联系人和电话可调整，关联商机首次保存后不可换绑；销售负责人来自责任快照，创建人独立记录。当前商机仍选填。'},
+    {target:'quote-lines',placement:'bottom',title:'补齐报价明细后算价',desc:'维保选择档位与使用年限，维修选择报价代码；逐行确认数量、系数和税率。默认税率6%，从含税金额倒拆税额，合计由价格引擎计算。'},
+    {target:'quote-summary',placement:'top',title:'保存草稿或正式发出',desc:'顶部统一保存和发出；离开有修改的表单会提示。发出后本版金额、税率和附页冻结；当前操作指引只介绍流程，不代替实际保存或发出。'},
+    {route:{path:'/quotes'},target:'quote-table',placement:'bottom',title:'记录反馈与改价修订',desc:'发出后登记客户接受或拒绝。改价使用同一主单的下一修订，旧版只读保留；独立复制才生成新单号。预览可选版本并逐项对比。'},
+    {route:{path:'/opportunity/9201'},target:'oppd-actions',placement:'bottom',title:'登记签约',desc:'下拉展示本商机报价单的修订、状态和金额。只有当前已被客户接受的报价可选；选中后自动带出实际签约金额，签约保存准确的修订引用。'},
+    {route:{path:'/opportunity/9203'},target:'oppd-actions',placement:'bottom',title:'签约后跟踪交付、验收与款票',desc:'签约即赢单，随后仍可推进交付与验收。商务、销售负责人或管理员更新累计回款和开票；未填与零区分，验收完成不代表款票结清。'},
+    {route:{path:'/report',query:{tab:'opportunity'}},target:'opp-analysis',placement:'top',title:'六个维度核对商机看板',desc:'看板统一在报表分析。切换阶段、销售、月份、归属、类别及新老客户 TAB，默认显示数量与金额图表，可切到数据表核对；筛选与图表共用同一口径。'},
+    {route:{path:'/quoteConfig',query:{tab:'rate'}},target:'tabbtn-rate',placement:'bottom',title:'维护价格与费率',desc:'整机市场价按版本生效，未来价格不提前命中；费率修改后统一保存。配置变化不会回写已发报价。导入向导目前只演示流程，不解析真实文件。'},
+    {route:{path:'/quoteConfig',query:{tab:'settings'}},target:'tabbtn-settings',placement:'bottom',title:'基础设置与维修故障现象',desc:'基础设置维护型号、维保模板、验机标准、服务主体及维修故障现象。启用中的配置先停用再改删，有业务引用时保留关联保护。'},
+  ],
+}
+
 /** 面板分组：全流程在前，角色在后 */
 export const GUIDE_GROUPS = [
-  { title: '全流程', items: [CLOSURE, FEATURES] },
+  { title: '全流程', items: [CLOSURE, QUOTE_FLOW, FEATURES] },
   { title: '按角色', items: ROLE_GUIDES },
 ]
 
 export const GUIDE_BY_ROLE = Object.fromEntries(ROLE_GUIDES.map((g) => [g.key, g]))
-export const GUIDE_BY_KEY = Object.fromEntries([CLOSURE, FEATURES, ...ROLE_GUIDES].map((g) => [g.key, g]))
+export const GUIDE_BY_KEY = Object.fromEntries([CLOSURE, QUOTE_FLOW, FEATURES, ...ROLE_GUIDES].map((g) => [g.key, g]))

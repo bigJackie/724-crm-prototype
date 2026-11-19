@@ -115,13 +115,13 @@ const stepBlocked = computed(() => {
   const mk = MODULE_OF[String(r.path || '').split('/').slice(0, 2).join('/')]
   return !!mk && !canModule(meRole.value, mk)
 })
-/* 两条全流程主线不绑定身份，角色分支才需要身份一致：
+/* 全流程主线不绑定身份，角色分支才需要身份一致：
    BOSS 的经营报表页、销售名下的线索、超管的账号按钮，换个身份就不存在。
    start() 会自动把身份切过去，所以正常情况这里一直是 false ——
    它只在「没有该角色的人」或切换失败时冒出来兜底。 */
 const roleMismatch = computed(() => {
   const g = guide.value
-  if (!g || g.key === 'CLOSURE' || g.key === 'FEATURES') return false
+  if (!g || g.kind === 'flow' || g.key === 'CLOSURE' || g.key === 'FEATURES') return false
   return g.key !== meRole.value
 })
 
@@ -207,8 +207,8 @@ async function start(g, stepIdx = 0) {
 
   /* 角色分支：自动把身份切到该角色，用户不用先自己去左下角切人。
      切之前的身份记进 restoreUserId，退出或走完时切回，不会莫名变成别人。
-     全流程两条主线不绑身份，不切。 */
-  const isRoleGuide = g.key !== 'CLOSURE' && g.key !== 'FEATURES'
+     全流程主线不绑身份，不切。 */
+  const isRoleGuide = g.kind !== 'flow' && g.key !== 'CLOSURE' && g.key !== 'FEATURES'
   if (isRoleGuide && g.key !== meRole.value && switchRoleSilent) {
     const uid = staffIdOfRole(g.key, g.who)
     const before = (Mock.crmMe().data || {}).userId

@@ -39,7 +39,7 @@
         <el-form-item v-else label="报价代码"><span class="mono">{{ dlg.repairCode }}</span></el-form-item>
         <el-form-item label="故障现象" required :error="formErrors.faultSymptom"><el-select v-model="dlg.faultSymptom" filterable placeholder="选择故障现象" style="width:100%"><el-option v-for="fault in faultOptions" :key="fault.id" :value="fault.name" :label="fault.name"/></el-select></el-form-item>
         <el-form-item label="维修时限" required :error="formErrors.workDays"><div class="range-input"><el-input-number v-model="dlg.workDaysMin" :min="1" :max="365" :precision="0" :controls="false"/><span>至</span><el-input-number v-model="dlg.workDaysMax" :min="1" :max="365" :precision="0" :controls="false"/><span>天</span></div></el-form-item>
-        <el-form-item label="标准报价" required :error="formErrors.priceYuan"><el-input-number v-model="dlg.priceYuan" :min="0.01" :step="500" :precision="2" style="width:100%"/><div class="muted form-tip">元/次，维修报价单按代码取价</div></el-form-item>
+        <el-form-item label="标准报价（元/次）" required :error="formErrors.priceYuan"><el-input-number v-model="dlg.priceYuan" :min="0.01" :step="500" :precision="2" style="width:100%"/></el-form-item>
         <el-form-item label="生效时间" :error="formErrors.effectiveAt"><el-date-picker v-model="dlg.effectiveAt" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" format="YYYY-MM-DD HH:mm" :disabled-date="beforeToday" style="width:100%" /></el-form-item>
         <el-alert v-if="dlg.editing" class="dialog-note" type="warning" :closable="false" show-icon title="保存会追加新版本，历史报价不变。" />
       </el-form>

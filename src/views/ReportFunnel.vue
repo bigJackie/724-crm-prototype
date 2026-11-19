@@ -8,7 +8,7 @@
           <template #header>
             <div class="card-head">
               <span class="card-head__title">转化漏斗（5 阶段）</span>
-              
+
             </div>
           </template>
 
@@ -18,7 +18,7 @@
               <div class="fn-idx">{{ i + 1 }}</div>
               <div class="fn-main">
                 <div class="fn-head">
-                  <span class="fn-label">{{ s.label }}</span>
+                  <span class="fn-label" :title="s.note">{{ s.label }}</span>
                   <span class="fn-count">{{ s.count }} 条</span>
                   <span v-if="i > 0" class="fn-rate">较上阶段 {{ data.conversions[i - 1].ratePct }}%</span>
                 </div>
@@ -28,7 +28,7 @@
                   :show-text="false"
                   :color="colors[i]"
                 />
-                <div class="fn-note muted">{{ s.note }}</div>
+
               </div>
             </div>
           </div>

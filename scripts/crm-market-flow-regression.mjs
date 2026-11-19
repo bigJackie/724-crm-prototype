@@ -1,0 +1,25 @@
+import assert from 'node:assert/strict'
+const memory=new Map();globalThis.window={localStorage:{getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)}}
+const {default:Mock}=await import('../src/mock/index.js')
+const {setCurrentUserId:as}=await import('../src/mock/engine.js')
+let count=0;const check=(label,fn)=>{fn();count++;console.log('PASS '+label)},ok=r=>{assert.equal(r.code,200,r.msg);return r.data},key='crm-mock:v'+Mock.storageVersion+':crm',store=()=>JSON.parse(memory.get(key)),snapshot=()=>JSON.stringify({leads:store().leads,fields:store().fieldLogs,status:store().statusLogs})
+as(1002)
+let lead=ok(Mock.saveLead({customerName:'市场链路核验客户',contactName:'核验联系人',contactMobile:'13800009988',source_l1:'SELF_DEVELOPED',industry:'CLOUD',province_code:'440000',city_code:'440300',demand_desc:'三台H100维保需求',acquisition_time:'2026-11-01 09:00:00',credit_code:'91440300MA5FLOW888X'}))
+check('完整线索直接待分配，不另造审核节点',()=>assert.equal(lead.status,'PENDING_ASSIGN'))
+check('错误客户类别保存失败且字段及日志均不变',()=>{const before=snapshot();assert.notEqual(Mock.saveLead({leadId:lead.leadId,customer_type:'NON_EXISTENT_TYPE',remark:'不应写入'}).code,200);assert.equal(snapshot(),before)})
+check('客户查重结论错误不得留下其他字段改动',()=>{const before=snapshot();assert.notEqual(Mock.saveLead({leadId:lead.leadId,dupIgnoreReason:'短',remark:'不应写入'}).code,200);assert.equal(snapshot(),before)})
+as(1001);check('市场部不负责分配，保留销售负责人权限边界',()=>assert.notEqual(Mock.assignLead(lead.leadId,{from_status:lead.status,owner_user_id:1005}).code,200));as(1004);lead=ok(Mock.assignLead(lead.leadId,{from_status:lead.status,owner_user_id:1005}));check('分配后进入待接收并保留销售归属',()=>{assert.equal(lead.status,'PENDING_ACCEPT');assert.equal(lead.owner_user_id,1005)})
+as(1006);check('其他销售不能接收或跟进该线索',()=>{const before=snapshot();assert.notEqual(Mock.acceptLead(lead.leadId,{from_status:lead.status}).code,200);assert.notEqual(Mock.saveFollow({subjectId:lead.leadId,followTime:'2026-11-02 09:00:00',followMode:'电话',followResult:'有意向',content:'不能写入'}).code,200);assert.equal(snapshot(),before)})
+as(1005);lead=ok(Mock.acceptLead(lead.leadId,{from_status:lead.status}));assert.equal(lead.status,'FOLLOWING')
+ok(Mock.saveFollow({subjectId:lead.leadId,followTime:'2026-11-02 09:00:00',followMode:'电话',followResult:'有意向',content:'确认三台整机维保需求'}));lead=Mock.getLead(lead.leadId).data.lead
+check('有效跟进形成商机判断，尚未凭空创建商机',()=>{assert.equal(lead.opportunity_flag,1);assert.ok(!lead.opportunity_id)})
+let opp=ok(Mock.convertToOpportunity(lead.leadId,{from_status:lead.status,opp_name:'线索贯通项目',amount:20000,expect_sign_date:'2026-12-01'}));check('线索转换保持编号关联，但不完整草稿不计正式预测',()=>{assert.equal(opp.leadId,lead.leadId);assert.equal(opp.isDraft,true);assert.equal(Mock.reportPipeline({keyword:opp.opp_no}).data.total,0)})
+opp=ok(Mock.saveOpportunity({oppId:opp.oppId,rowVersion:opp.rowVersion,is_draft:false,opp_name:opp.opp_name,customer_name:lead.customerName,owner_user_id:1005,project_region:'深圳',project_type:'维保',customer_category:'NEW_LOGO',project_source:'自主挖掘',model:'H100',quantity:3,expected_amount:20000,expected_month:'2026-12',expected_week:'第一周',tax_rate_bp:600})).opp
+check('完善正式商机后进入正式预测且原线索关系保持',()=>{assert.equal(Mock.reportPipeline({keyword:opp.opp_no}).data.total,1);assert.equal(Mock.getLead(lead.leadId).data.lead.opportunity_id,opp.oppId)})
+const p=ok(Mock.getOpportunityQuotePrefill(opp.oppId)),q=ok(Mock.saveQuote({opportunityId:opp.oppId,quoteType:'MAINT',customerName:p.customerName,projectName:p.projectName,lines:[{lineType:'MAINT_SERVICE',modelCode:p.modelCode,quantity:p.quantity,serviceYears:3,levelCode:'STANDARD'}]}));ok(Mock.issueQuote(q.revisionRef));ok(Mock.acceptQuote(q.revisionRef));opp=ok(Mock.saveOpportunitySigning(opp.oppId,{rowVersion:opp.rowVersion,quote_ref:q.revisionRef,contract_amount:q.amountInclTaxFen/100,sign_date:'2026-11-19'})).opp
+lead=Mock.getLead(lead.leadId).data.lead
+check('签约结果回写线索完成、订单号一致',()=>{assert.equal(lead.status,'COMPLETED');assert.equal(lead.order_no,opp.order_no);assert.equal(opp.status,'WIN')})
+check('完成线索禁止继续写跟进且历史保留',()=>{const before=snapshot();assert.notEqual(Mock.saveFollow({subjectId:lead.leadId,followTime:'2026-11-03 09:00:00',followMode:'电话',followResult:'有意向',content:'不能写入'}).code,200);assert.equal(snapshot(),before)})
+const converted=ok(Mock.convertToClient(lead.leadId,{from_status:lead.status}));check('签约后转客户使用MES模拟编码，原线索和商机不丢失',()=>{const l=Mock.getLead(lead.leadId).data.lead;assert.ok(l.customer_code);assert.equal(Mock.getCustomer(l.customer_code).code,200);assert.equal(l.opportunity_id,opp.oppId)})
+as(1009);check('总览阶段组与9态总量相等，漏斗逐层不增大',()=>{const r=Mock.reportOverview({}).data;assert.equal(r.metrics.sumCheck,true);assert.equal(r.statusDist.reduce((n,s)=>n+s.count,0),r.metrics.total);const f=Mock.reportFunnel({}).data;assert.ok(f.stages.every((s,i)=>!i||s.count<=f.stages[i-1].count))})
+console.log(`PASS ${count}/${count}：市场线索、分配、跟进、商机、报价、签约、客户及报表`)

@@ -252,7 +252,7 @@
     >
       <div v-if="custDup.mode === 'PICK'">
         <div class="cust-dup__tip">
-          该客户已有跟进人，继续建线索会与对方并行跟进。请先确认这条线索属于下面哪一家。
+          该客户已有跟进人，请核对客户信息。
         </div>
         <el-table highlight-current-row :data="custDup.rows" size="small" border>
           <el-table-column width="44" align="center">
@@ -282,7 +282,7 @@
       <!-- 判为不同客户必须留下理由：下一批人再查重时，这条理由就是判断依据 -->
       <div v-else>
         <div class="cust-dup__tip">
-          请说明为什么不是同一家客户（至少 4 个字）。这条理由会随线索留档，供后续查重比对。
+          不同客户的判断理由（至少 4 个字）
         </div>
         <el-input
           v-model="custDup.reason"

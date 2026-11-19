@@ -6,9 +6,9 @@
     <el-row :gutter="12" class="mb12">
       <el-col v-for="m in metricCards" :key="m.key" :xs="12" :sm="8" :md="4">
         <el-card shadow="never" class="metric">
-          <div class="metric__label">{{ m.label }}</div>
+          <div class="metric__label" :title="m.sub">{{ m.label }}</div>
           <div class="metric__value">{{ m.value }}</div>
-          <div class="metric__sub muted">{{ m.sub }}</div>
+
         </el-card>
       </el-col>
     </el-row>
@@ -18,8 +18,8 @@
         <el-card shadow="never" class="mb12">
           <template #header>
             <div class="card-head">
-              <span class="card-head__title">来源 TOP</span>
-              <span class="muted">按一级来源</span>
+              <span class="card-head__title">一级来源 TOP</span>
+
             </div>
           </template>
           <el-empty v-if="!data.sourceTop || !data.sourceTop.length" description="区间内暂无数据" :image-size="70" />
@@ -42,7 +42,7 @@
           <template #header>
             <div class="card-head">
               <span class="card-head__title">9 态分布</span>
-              
+
             </div>
           </template>
           <el-table highlight-current-row :data="data.statusDist" size="small" border>

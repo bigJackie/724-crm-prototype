@@ -1,3 +1,4 @@
+import {filterPipelineRows} from '../lib/opportunity/pipeline.js'
 /* 四张报表（方案 §6）。
  *
  * ★ 口径未定是这批报表最大的风险（Q1/Q2）。所以：
@@ -331,7 +332,7 @@ export function reportFunnel(q) {
   // ④ 有效商机取跟进结果中曾选三种有效结果的线索。
   const s4Set = s3Set.filter(isValidOpportunity)
   // ⑤ 正式商机 = ④ 里已创建商机记录的
-  const s5Set = s4Set.filter((l) => !!l.opportunity_id)
+  const s5Set = s4Set.filter(l=>opportunities.some(o=>o.oppId===l.opportunity_id&&!o.deleted&&!o.is_draft))
 
   const s1 = s1Set.length
   const s2 = s2Set.length
@@ -396,7 +397,7 @@ export function reportOpportunity(q) {
   /* 与 listOpportunities 同一套数据范围（opportunityInScope）。
      这张卡就长在商机列表页顶上，不裁的话会出现「表里 2 条、卡里说 4 条」——
      比数字变不变更糟，因为没人知道该信哪个。 */
-  let rows = opportunities.filter((o) => !o.deleted && opportunityInScope(o, me))
+  let rows = opportunities.filter((o) => !o.deleted && !o.is_draft && opportunityInScope(o, me))
 
   /* 时段筛选：商机统计要看「某个时间段」的数量、状态、成单率与合同金额 */
   const tStart = pick(query, 'startDate', 'time_start')
@@ -409,9 +410,7 @@ export function reportOpportunity(q) {
   if (stage) rows = rows.filter((o) => o.stage === stage)
   const status = pick(query, 'status')
   if (status) rows = rows.filter((o) => o.status === status)
-  const keyword = String(pick(query, 'keyword') || '').trim().toLowerCase()
-  if (keyword) rows = rows.filter((o) => [o.opp_name, o.opp_no].some((v) => String(v || '').toLowerCase().includes(keyword)))
-
+  rows=filterPipelineRows(rows.map(o=>({...o,customerName:o.customer_name||leads.find(l=>l.leadId===o.lead_id)?.customerName||''})),query)
   const open = rows.filter((o) => o.status === 'OPEN')
   const win = rows.filter((o) => o.status === 'WIN')
   const lose = rows.filter((o) => o.status === 'LOSE')
@@ -429,7 +428,7 @@ export function reportOpportunity(q) {
       lose: lose.length,
       winRate: pct(win.length, win.length + lose.length),
       openAmount: amountOf(open),
-      winAmount: amountOf(win),
+      winAmount: contractOf(win),
       contractAmount: contractOf(win),
       byStage: OPP_STAGE.map((s) => ({
         value: s.value,

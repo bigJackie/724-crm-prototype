@@ -63,7 +63,7 @@ export const MODULES = [
        曾经用 'opp' 导致 /opportunity 落到 catch-all 被重定向回线索池。 */
     key: 'opportunity',
     group: 'sales',
-    title: '商机',
+    title: '商机', ownHead: true,
     icon: 'TrendCharts',
     desc: '商机阶段推进与跟进',
     tabs: [{ key: 'list', label: '商机列表', view: 'OpportunityList' }],

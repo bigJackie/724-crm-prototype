@@ -19,13 +19,13 @@
             <!-- 名称是这套档案在 MES 里的身份，改了会与合同、订单对不上，
                  所以编辑态只读，只允许首次创建时填 -->
             <el-input v-model="form.customerName" :readonly="isEdit" placeholder="工商全称，如：启元智能科技（深圳）有限公司" />
-            <div v-if="isEdit" class="field-hint">以首次创建为准，不可修改</div>
+
           </el-form-item>
         </el-col>
 
         <el-col :xs="24" :sm="12">
           <el-form-item label="统一社会信用代码" prop="creditCode">
-            <el-input v-model="form.creditCode" placeholder="18 位，查重依赖此字段" maxlength="18" @input="upperCredit" />
+            <el-input v-model="form.creditCode" placeholder="18 位统一社会信用代码" maxlength="18" @input="upperCredit" />
           </el-form-item>
         </el-col>
         <el-col :xs="24" :sm="12">

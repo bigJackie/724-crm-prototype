@@ -1,3 +1,4 @@
+import {OPPORTUNITY_SIGNING} from './opportunity-transaction.js'
 /* 报价单（商机与报价 → 报价单页签）—— 单据本体与状态机。
  *
  * 三条硬规矩（违反会让金额或状态悄悄错）：
@@ -17,7 +18,7 @@ import { now, clone, paginate, pick, operatorNow, staffOf } from './engine.js'
 import {appendRepairFaultDefaults,rollbackCancelledRepairCatalog} from './repair-fault-defaults.js'
 import {normalizeRepairFault} from '../lib/quote/repair-catalog.js'
 import {quoteVersionChanges,groupQuoteVersionChanges} from '../lib/quote/quote-diff.js'
-import { ROLE_LABEL, STAFF } from './constants.js'
+import { ROLE_LABEL, STAFF, demoStaff } from './constants.js'
 import { canCap } from '../permissions.js'
 import { getMesCustomer } from './mes-customer.js'
 import { getMesWorkOrder } from './mes-work-order.js'
@@ -453,7 +454,7 @@ export function quoteEnums() {
       models: QUOTE_MODELS
         .filter((m) => m.status === 'ENABLED')
         .map((m) => ({ modelCode: m.model_code, modelName: m.model_name, seriesFamily: m.series_family })),
-      allModels: clone(QUOTE_MODELS.filter(model => model.status !== 'DELETED')).map(model => ({ ...model, model_part: modelPartOf(model), hasRepairCodes: QUOTE_REPAIR_CODES.some(row => row.status !== 'DELETED' && row.scope === 'MODEL' && row.model_code === model.model_code) })),
+      allModels: clone(QUOTE_MODELS.filter(model => model.status !== 'DELETED')).map(model => ({ ...model, model_part: modelPartOf(model), hasOpportunities:opportunityModelReferenced(model.model_code), hasRepairCodes: QUOTE_REPAIR_CODES.some(row => row.status !== 'DELETED' && row.scope === 'MODEL' && row.model_code === model.model_code) })),
       // 费率矩阵的两条轴：行 = 年限区间，列 = 服务档位
       rateAxis: clone(QUOTE_RATE_AXIS),
       /* 三条配对关系（页面渲染下拉直接读，别自己猜哪个档位配哪种行）：
@@ -513,14 +514,14 @@ export function quoteEnums() {
 export function listQuoteOpportunities(){
   const me=operatorNow()
   if(!canCap(me.role,'quote.create')&&!canCap(me.role,'quote.edit'))return denyCap(me,'quote.create','选择报价关联商机')
-  return {code:200,rows:opportunities.filter(o=>!o.deleted&&(me.role==='ASSISTANT'||opportunityInScope(o,me))).slice().sort((a,b)=>String(b.createTime).localeCompare(String(a.createTime))).map(o=>({oppId:o.oppId,opp_no:o.opp_no,opp_name:o.opp_name,ownerId:o.owner_user_id||null,ownerName:staffOf(o.owner_user_id)?.name||o.ownerName||'未分配'}))}
+  return {code:200,rows:opportunities.filter(o=>!o.deleted&&!o.is_draft&&(me.role==='ASSISTANT'||opportunityInScope(o,me))).slice().sort((a,b)=>String(b.createTime).localeCompare(String(a.createTime))).map(o=>({oppId:o.oppId,opp_no:o.opp_no,opp_name:o.opp_name,ownerId:o.owner_user_id||null,ownerName:staffOf(o.owner_user_id)?.name||o.ownerName||'未分配'}))}
 }
 
 /** 报价负责销售最小目录，供代录指定归属，不返回联系方式等人员详情。 */
 export function listQuoteSalesOwners(){
  const me=operatorNow()
  if(!canCap(me.role,'quote.create')&&!canCap(me.role,'quote.edit'))return denyCap(me,'quote.edit','选择报价销售负责人')
- return {code:200,rows:STAFF.filter(person=>['SALES','SALES_DIRECTOR'].includes(person.role)).map(person=>({userId:person.userId,name:person.name}))}
+ return {code:200,rows:demoStaff().filter(person=>['SALES','SALES_DIRECTOR'].includes(person.role)).map(person=>({userId:person.userId,name:person.name}))}
 }
 
 export function saveQuoteCompanies(input) {
@@ -627,6 +628,8 @@ function canEditQuoteConfig(me) {
   return canCap(me.role, 'quote.config')
 }
 
+const opportunityModelReferenced=code=>opportunities.some(o=>!o.deleted&&(o.model===code||o.products?.some(p=>p.model===code)))
+
 export function saveQuoteModel(input) {
   const me = operatorNow()
   if (!canEditQuoteConfig(me)) return denyCap(me, 'quote.config', '维护报价型号')
@@ -643,7 +646,7 @@ export function saveQuoteModel(input) {
   const code = existing && series === existing.series_family && part === modelPartOf(existing) ? existing.model_code : series + part
   if (QUOTE_MODELS.some(model => model.model_code === code && model.id !== existing?.id)) return bad('modelPart', '型号码已存在或被历史数据占用')
   if (existing && code !== existing.model_code) {
-    const referenced = QUOTE_RATE_MATRIX.some(row => Number(row.model_id) === existing.id) || QUOTE_PRICE_LIST.some(row => Number(row.model_id) === existing.id) || QUOTE_REPAIR_CODES.some(row => row.model_code === existing.model_code) || quotes.some(q => q.lines?.some(line => line.modelCode === existing.model_code))
+    const referenced = opportunityModelReferenced(existing.model_code) || QUOTE_RATE_MATRIX.some(row => Number(row.model_id) === existing.id) || QUOTE_PRICE_LIST.some(row => Number(row.model_id) === existing.id) || QUOTE_REPAIR_CODES.some(row => row.model_code === existing.model_code) || quotes.some(q => q.lines?.some(line => line.modelCode === existing.model_code))
     if (referenced) return bad('modelPart', '该型号已有价格或报价关联，不能变更系列和型号；仍可修改名称')
   }
   if (existing) Object.assign(existing, { model_name: name, series_family: series, model_part: part, model_code: code })
@@ -668,6 +671,7 @@ export function deleteQuoteModel({ id } = {}) {
   if (!model) return invalid('型号不存在或已删除')
   if (model.status !== 'DISABLED') return invalid('启用中的型号不可删除，请先停用')
   if (QUOTE_REPAIR_CODES.some(row => row.status !== 'DELETED' && row.scope === 'MODEL' && row.model_code === model.model_code)) return invalid('该型号已设置维修报价代码，不可删除')
+  if(opportunityModelReferenced(model.model_code))return invalid('该型号已被商机引用，不可删除')
   model.status = 'DELETED'; model.deleted_at = priceNow(); model.deleted_by = me.name
   return { code: 200, msg: `已删除型号 ${model.model_code}`, data: clone(model) }
 }
@@ -1180,6 +1184,7 @@ export function saveQuote(payload) {
   if(cur?.opportunityId && Number(cur.opportunityId)!==opportunityId)return invalid('报价已绑定商机，不可更换或清空')
   if(rawOpp!=null&&rawOpp!==''&&(!Number.isSafeInteger(opportunityId)||opportunityId<=0))return invalid('关联商机编号无效')
   const linkedOpp=opportunityId?opportunities.find(o=>Number(o.oppId)===opportunityId&&!o.deleted):null
+  if(linkedOpp?.is_draft)return invalid('请先完善商机并正式保存')
   if(opportunityId&&!linkedOpp)return fail(new AppError('Q-4006',`商机不存在或已删除：${opportunityId}`))
   const oppNo=linkedOpp?.opp_no || ''
   const sourceLead=leads.find(lead=>Number(lead.leadId)===Number(linkedOpp?.lead_id))
@@ -1461,7 +1466,10 @@ export function rejectQuote(quoteNo, payload) {
 }
 
 /** 转合同：ACCEPTED → CONTRACTED（只有客户接受过的单能进） */
-export function contractQuote(quoteNo) {
+export function contractQuote(quoteNo, transaction) {
+  const checked=getQuote(quoteNo);if(checked.code!==200)return checked
+  const opp=opportunities.find(o=>Number(o.oppId)===Number(checked.data.opportunityId))
+  if(opp?.pipeline_version&&transaction!==OPPORTUNITY_SIGNING)return invalid('请在商机详情登记签约，以同步签约金额与报价修订')
   return moveQuote(quoteNo, { to: 'CONTRACTED', cap: 'quote.contract', label: '转合同' })
 }
 
@@ -1504,7 +1512,7 @@ export function listQuotesByOpportunity(oppId) {
   return {
     code: 200,
     msg: '操作成功',
-    rows: rows.map(clone),
+    rows: rows.map(q=>getQuote(q.quoteNo).data),
     ...(rows.length ? {} : { emptyReason: allRows.length ? 'OUT_OF_SCOPE' : 'NO_DATA' }),
   }
 }
