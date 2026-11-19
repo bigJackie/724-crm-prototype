@@ -235,7 +235,7 @@ const allowedModules = computed(() => filterModules(MODULES, me.value.role))
 /* 分组顺序即侧栏顺序。'plain' 的模块（工作台）不渲染组标题，直接置顶。 */
 const NAV_GROUPS = [
   { key: 'market', label: '市场' },
-  { key: 'sales', label: '销售' },
+  { key: 'sales', label: '销售与商务' },
   { key: 'analysis', label: '分析' },
   { key: 'system', label: '系统' },
 ]

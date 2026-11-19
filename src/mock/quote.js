@@ -53,6 +53,7 @@ import { priceLine, computeLineAmount, summarizeLines, resolvePriceRow, taxSplit
 import { bpToCoef, pctToBp, toSafeNumber, fenToYuan } from '../lib/quote/money.js'
 import { AppError } from '../lib/quote/errors.js'
 import { beijingTime } from '../date.js'
+import { monthlyBuckets, reportMonth } from '../lib/monthly-report.js'
 import { serviceTemplate, inspectionTemplate, validateTemplate, modelPartOf } from '../lib/quote/templates.js'
 const priceNow = () => beijingTime(new Date())
 const VALID_DAYS_BY_TYPE=Object.freeze({MAINT:365,REPAIR:90})
@@ -1000,17 +1001,7 @@ function ratioTextOf(e6) {
   return (e6 < 0 ? '-' : '') + (frac ? `${intPart}.${frac}` : intPart)
 }
 
-/**
- * 报价单列表。
- * @param {object} q keyword / status / customerCode / opportunityId / quoteType / pageNum / pageSize
- */
-export function listQuotes(q) {
-  const me = operatorNow()
-  if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看报价单')
-  const query = q || {}
-  // 范围裁剪在查询出口：数组保持全量，写路径与单号流水不受影响
-  let rows = aliveQuotes().filter((x) => quoteInScope(x, me))
-
+function filterQuoteRows(rows, query) {
   const status = pick(query, 'status')
   if (status) {
     const want = String(status).split(',').map((s) => s.trim()).filter(Boolean)
@@ -1037,13 +1028,29 @@ export function listQuotes(q) {
       [x.quoteNo, x.customerName, x.projectName, x.oppNo, x.contactName, x.createByName]
         .some((v) => String(v || '').toLowerCase().indexOf(k) >= 0))
   }
+  if (query.salesOwnerId != null && query.salesOwnerId !== '') {
+    rows = rows.filter(row => String(quoteSalesOwner(row).id ?? 0) === String(query.salesOwnerId))
+  }
+  return rows
+}
+
+/**
+ * 报价单列表。
+ * @param {object} q keyword / status / customerCode / opportunityId / quoteType / pageNum / pageSize
+ */
+export function listQuotes(q) {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看报价单')
+  const query = q || {}
+  // 范围裁剪在查询出口：数组保持全量，写路径与单号流水不受影响
+  const scoped = aliveQuotes().filter(row => quoteInScope(row, me))
+  let rows = filterQuoteRows(scoped, query)
 
   /* 新的在前：createTime 降序，同秒再按单号降序（保证翻页顺序稳定） */
   rows = rows.slice().sort((a, b) =>
     String(b.updateTime || b.createTime).localeCompare(String(a.updateTime || a.createTime)) || String(b.quoteNo).localeCompare(String(a.quoteNo)))
 
   const page = paginate(rows, query)
-  const scoped = aliveQuotes().filter(x => quoteInScope(x, me))
   const stats = {currentTotal:scoped.length,total:scoped.reduce((sum,q)=>sum+1+(q.revisionHistory?.length||0),0),issued:scoped.filter(x=>x.status==='ISSUED').length,accepted:scoped.filter(x=>x.status==='ACCEPTED').length,
     inFlightAmountFen:scoped.filter(x=>['DRAFT','ISSUED','ACCEPTED'].includes(x.status)).reduce((sum,x)=>sum+Number(x.amountInclTaxFen || 0),0)}
   const out = { code: 200, msg: '操作成功', rows: page.rows.map(q=>quoteView(q)), total: page.total, stats, filterOptions:{salesOwners:[...new Set(scoped.map(q=>quoteSalesOwner(q).name).filter(name=>!['未分配','-'].includes(name)))]} }
@@ -1056,6 +1063,70 @@ export function listQuotes(q) {
     if (scoped.length === 0) out.emptyReason = alive.length === 0 ? 'NO_DATA' : 'OUT_OF_SCOPE'
   }
   return out
+}
+
+export function reportQuotes(query = {}) {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.report')) return denyCap(me, 'quote.report', '查看报价分析')
+  const scoped = aliveQuotes().filter(row => quoteInScope(row, me))
+  const rows = filterQuoteRows(scoped, query)
+  const salesOwners = new Map()
+  for (const row of scoped) {
+    const owner = quoteSalesOwner(row)
+    salesOwners.set(String(owner.id ?? 0), owner.id ? owner.name : '未分配')
+  }
+  if (query.trend) {
+    const months = monthlyBuckets(query, { created: 0, firstIssued: 0 })
+    for (const row of rows) {
+      const created = months.get(reportMonth(row.createTime))
+      if (created) created.created++
+      // Include the archived versions when the current one is a draft or was issued again.
+      const issued = [row, ...(row.revisionHistory || [])].map(item => reportMonth(item.issuedAt)).filter(Boolean).sort()[0]
+      const firstIssued = months.get(issued)
+      if (firstIssued) firstIssued.firstIssued++
+    }
+    return { code: 200, data: { trend: [...months.values()], salesOwners: Array.from(salesOwners, ([value, label]) => ({ value, label })) } }
+  }
+  const dimensions = {
+    byStatus: row => [row.status, statusLabelOf(row.status)],
+    byType: row => [row.quoteType, QUOTE_TYPES.find(type => type.value === row.quoteType)?.label || '—'],
+    byOwner: row => {
+      const value = String(quoteSalesOwner(row).id ?? 0)
+      return [value, salesOwners.get(value)]
+    },
+    byMonth: row => {
+      const value = String(row.createTime || '').slice(0, 7)
+      return [value || '-', value || '—']
+    },
+  }
+  const total = { count: 0, issued: 0, accepted: 0, inFlightFen: 0, contractedFen: 0 }
+  const groups = Object.fromEntries(Object.keys(dimensions).map(key => [key, new Map()]))
+  for (const row of rows) {
+    const amount = Number(row.amountInclTaxFen || 0)
+    const inFlightFen = ['DRAFT', 'ISSUED', 'ACCEPTED'].includes(row.status) ? amount : 0
+    const contractedFen = row.status === 'CONTRACTED' ? amount : 0
+    total.count++
+    total.issued += Number(row.status === 'ISSUED')
+    total.accepted += Number(row.status === 'ACCEPTED')
+    total.inFlightFen += inFlightFen
+    total.contractedFen += contractedFen
+    for (const [key, groupBy] of Object.entries(dimensions)) {
+      const [value, label] = groupBy(row)
+      const bucket = groups[key].get(value) || { value, label, count: 0, inFlightFen: 0, contractedFen: 0 }
+      bucket.count++
+      bucket.inFlightFen += inFlightFen
+      bucket.contractedFen += contractedFen
+      groups[key].set(value, bucket)
+    }
+  }
+  const statusOrder = QUOTE_STATUSES.map(status => status.value)
+  const sorted = {
+    byStatus: [...groups.byStatus.values()].sort((a, b) => statusOrder.indexOf(a.value) - statusOrder.indexOf(b.value)),
+    byType: [...groups.byType.values()].sort((a, b) => a.value.localeCompare(b.value)),
+    byOwner: [...groups.byOwner.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'zh-CN')),
+    byMonth: [...groups.byMonth.values()].sort((a, b) => a.value.localeCompare(b.value)),
+  }
+  return { code: 200, data: { ...total, ...sorted, salesOwners: Array.from(salesOwners, ([value, label]) => ({ value, label })) } }
 }
 
 /** 报价单详情。返回副本：页面改表单不等于改库，只有 saveQuote 才落盘 */

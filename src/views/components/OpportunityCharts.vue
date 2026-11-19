@@ -1,14 +1,21 @@
 <template>
- <el-empty v-if="!rows.some(row=>row.count>0)" description="暂无符合条件的商机" :image-size="70"/>
+ <el-empty v-if="!rows.some(row=>row.count>0)" :description="emptyText" :image-size="70"/>
  <div v-else class="dimension-charts">
-  <section class="chart-panel"><h3>正式商机数</h3><div class="chart-scroll"><button v-for="row in rows" :key="row.value" class="chart-row" :disabled="row.value==='-'" @click="$emit('select',row)"><span class="chart-label" :title="row.label">{{ row.label }}</span><span class="bar-track"><span class="bar-fill count" :style="{width:width(row.count,countMax)}"/></span><b>{{ row.count }}</b></button></div></section>
-  <section class="chart-panel"><div class="chart-heading"><h3>金额（万元）</h3><div class="legend"><span><i class="forecast"/>未签预计</span><span><i class="signed"/>实际签约</span></div></div><div class="chart-scroll"><button v-for="row in rows" :key="row.value" class="chart-row" :disabled="row.value==='-'" @click="$emit('select',row)"><span class="chart-label" :title="row.label">{{ row.label }}</span><span class="amount-pair"><span class="amount-line" :title="'未签预计：'+moneyPair(row.expectedAmount).yuan"><span class="bar-track"><span class="bar-fill forecast" :style="{width:width(row.expectedAmount,amountMax)}"/></span><span class="amount-value">{{ moneyPair(row.expectedAmount).wan }}</span></span><span class="amount-line" :title="'实际签约：'+moneyPair(row.actualAmount).yuan"><span class="bar-track"><span class="bar-fill signed" :style="{width:width(row.actualAmount,amountMax)}"/></span><span class="amount-value">{{ moneyPair(row.actualAmount).wan }}</span></span></span></button></div></section>
+  <section class="chart-panel"><h3>{{ countTitle }}</h3><div class="chart-scroll"><button v-for="row in rows" :key="row.value" class="chart-row" :disabled="row.value==='-'" @click="$emit('select',row)"><span class="chart-label" :title="row.label">{{ row.label }}</span><span class="bar-track"><span class="bar-fill count" :style="{width:width(row.count,countMax)}"/></span><b>{{ row.count }}</b></button></div></section>
+  <section class="chart-panel"><div class="chart-heading"><h3>金额（万元）</h3><div class="legend"><span><i class="forecast"/>{{ firstAmountLabel }}</span><span v-if="secondAmountLabel"><i class="signed"/>{{ secondAmountLabel }}</span></div></div><div class="chart-scroll"><button v-for="row in rows" :key="row.value" class="chart-row" :disabled="row.value==='-'" @click="$emit('select',row)"><span class="chart-label" :title="row.label">{{ row.label }}</span><span class="amount-pair"><span class="amount-line" :title="firstAmountLabel+'：'+moneyPair(row.expectedAmount).yuan"><span class="bar-track"><span class="bar-fill forecast" :style="{width:width(row.expectedAmount,amountMax)}"/></span><span class="amount-value">{{ moneyPair(row.expectedAmount).wan }}</span></span><span v-if="secondAmountLabel" class="amount-line" :title="secondAmountLabel+'：'+moneyPair(row.actualAmount).yuan"><span class="bar-track"><span class="bar-fill signed" :style="{width:width(row.actualAmount,amountMax)}"/></span><span class="amount-value">{{ moneyPair(row.actualAmount).wan }}</span></span></span></button></div></section>
  </div>
 </template>
 <script setup>
 import {computed} from 'vue'
 import {moneyPair} from '@/lib/opportunity/pipeline'
-const props=defineProps({rows:{type:Array,default:()=>[]}});defineEmits(['select'])
+const props=defineProps({
+  rows:{type:Array,default:()=>[]},
+  emptyText:{type:String,default:'暂无符合条件的商机'},
+  countTitle:{type:String,default:'正式商机数'},
+  firstAmountLabel:{type:String,default:'未签预计'},
+  secondAmountLabel:{type:String,default:'实际签约'},
+})
+defineEmits(['select'])
 const countMax=computed(()=>Math.max(1,...props.rows.map(row=>Number(row.count)||0))),amountMax=computed(()=>Math.max(1,...props.rows.flatMap(row=>[Number(row.expectedAmount)||0,Number(row.actualAmount)||0])))
 const width=(value,max)=>(Number(value||0)/max*100)+'%'
 </script>

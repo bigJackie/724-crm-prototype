@@ -92,17 +92,27 @@ export const MODULES = [
     ],
   },
   {
+    key: 'salesReport',
+    group: 'sales',
+    title: '业务报表',
+    icon: 'DataLine',
+    desc: '商机与报价统计',
+    tabs: [
+      { key: 'opportunity', label: '商机分析', view: 'ReportOpportunity' },
+      { key: 'quote', label: '报价分析', view: 'ReportQuote' },
+    ],
+  },
+  {
     key: 'report',
     group: 'analysis',
     title: '报表分析',
     icon: 'DataLine',
-    desc: '线索、渠道、跟进、漏斗与商机统计',
+    desc: '线索、渠道、跟进与转化漏斗',
     tabs: [
       { key: 'overview', label: '市场线索总览', view: 'Dashboard' },
       { key: 'channel', label: '渠道贡献', view: 'ReportChannel' },
       { key: 'follow', label: '销售跟进分析', view: 'ReportFollow' },
       { key: 'funnel', label: '转化漏斗', view: 'ReportFunnel' },
-      { key: 'opportunity', label: '商机分析', view: 'ReportOpportunity' },
     ],
   },
   {

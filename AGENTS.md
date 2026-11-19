@@ -171,7 +171,7 @@ scripts/
 - 所有新商机写方法走 Mock 包装、能力+范围+rowVersion校验，并保留前后快照。核心回归：node scripts/opportunity-pipeline-regression.mjs。财务视角只审查口径、数据一致性与可追溯性，不据此扩建财务系统。
 
 - 型号与数量使用多行 products，旧单用 model/quantity 读取兼容；签约时从选定修订固定 signed_products，需求和预计金额分别保留。型号目录复用报价主数据；客户复用有范围裁剪的现有客户查询，新老客户分类仍手选。
-- 商机看板统一放“报表分析 → 商机分析”，六维 TAB 支持图表/数据切换；商机模块只保留列表。
+- 「销售与商务 → 业务报表」提供商机分析与报价分析两个页签，支持图表和数据切换。报价分析按主单当前修订统计，沿用报价可见范围；旧报表链接兼容跳转。
 - 数据流核验补充：node scripts/crm-business-flow-regression.mjs；市场主链核验：node scripts/crm-market-flow-regression.mjs。listQuotesByOpportunity 必须返回规范 revisionRef，不能直接用缺少派生字段的原始记录驱动签约选择。
 
 ## 19. 演示账号收敛

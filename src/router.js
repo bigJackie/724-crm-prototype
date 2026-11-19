@@ -52,6 +52,9 @@ router.beforeEach((to) => {
     const {tab, ...query} = to.query
     return {path:'/quotes',query,replace:true}
   }
+  if (to.path === '/report' && ['opportunity', 'quote'].includes(to.query.tab)) {
+    return { path: '/salesReport', query: to.query, hash: to.hash, replace: true }
+  }
   const moduleKey = to.meta && to.meta.moduleKey
   if (!moduleKey) return true
   const role = (Mock.crmMe().data || {}).role

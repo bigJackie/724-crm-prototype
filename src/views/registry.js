@@ -28,6 +28,7 @@ import ReportChannel from './ReportChannel.vue'
 import ReportFollow from './ReportFollow.vue'
 import ReportFunnel from './ReportFunnel.vue'
 import ReportOpportunity from './ReportOpportunity.vue'
+import ReportQuote from './ReportQuote.vue'
 import ActivityList from './ActivityList.vue'
 import Settings from './Settings.vue'
 import StaffManage from './StaffManage.vue'
@@ -58,6 +59,7 @@ export default {
   ReportFollow,
   ReportFunnel,
   ReportOpportunity,
+  ReportQuote,
   ActivityList,
   Settings,
   StaffManage,

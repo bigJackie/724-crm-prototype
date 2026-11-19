@@ -6,6 +6,7 @@ import {canCap} from '../permissions.js'
 import {opportunityInScope,getOpportunity,winOpportunity,loseOpportunity,listCustomers,getCustomer} from './api.js'
 import {OPPORTUNITY_SIGNING, opportunityMainQuote} from './opportunity-transaction.js'
 import { todayStr } from '../date.js'
+import { monthlyBuckets, reportMonth } from '../lib/monthly-report.js'
 import {getQuote,contractQuote} from './quote.js'
 import {PROJECT_STAGES,PROJECT_TYPES,PROJECT_SOURCES,CUSTOMER_CATEGORIES,SIGN_WEEKS,pipelineView,filterPipelineRows,pipelineSummary,projectStage} from '../lib/opportunity/pipeline.js'
 const bad=(msg,field)=>({code:500,msg,field}),denied=cap=>({code:403,cap,msg:'当前账号无此操作权限'})
@@ -126,7 +127,20 @@ export function saveOpportunityFinance(id,payload={}){
  const before=clone({...row,pipeline_logs:undefined});for(const key of ['received_amount','invoiced_amount'])row[key]=payload[key]==null||payload[key]===''?null:Math.round(Number(payload[key])*100)/100
  row.expected_payment_date=String(payload.expected_payment_date||'');audit(row,'FINANCE',before,me);return result(row)
 }
-export function reportPipeline(query={}){const me=operatorNow(),rows=opportunities.filter(o=>!o.deleted&&opportunityInScope(o,me)).map(o=>({...o,customerName:o.customer_name||leads.find(l=>l.leadId===o.lead_id)?.customerName||''}));return {code:200,data:pipelineSummary(filterPipelineRows(rows,query))}}
+export function reportPipeline(query = {}) {
+ const me = operatorNow()
+ const rows = opportunities.filter(o => !o.deleted && opportunityInScope(o, me))
+   .map(o => ({...o, customerName:o.customer_name || leads.find(l => l.leadId === o.lead_id)?.customerName || ''}))
+ if (!query.trend) return {code:200, data:pipelineSummary(filterPipelineRows(rows, query))}
+
+ const months = monthlyBuckets(query, {signedAmountFen:0})
+ for (const row of filterPipelineRows(rows, query)) {
+   if (row.is_draft || row.status !== 'WIN' || row.contract_amount == null) continue
+   const bucket = months.get(reportMonth(row.sign_date))
+   if (bucket) bucket.signedAmountFen += Math.round(Number(row.contract_amount) * 100)
+ }
+ return {code:200, data:{trend:[...months.values()]}}
+}
 
 export function saveOpportunityLoss(id,payload={}){const t=target(id,'opportunity.lose',payload.rowVersion);if(t.error)return t.error;const {row,me}=t;if(row.is_draft)return bad('草稿不能登记丢单');const before=clone({...row,pipeline_logs:undefined}),stage=projectStage(row),version=row.rowVersion||1;const r=loseOpportunity(id,payload,OPPORTUNITY_SIGNING);if(r.code!==200)return r;row.project_stage=stage;row.rowVersion=version;audit(row,'LOSE',before,me);return result(row)}
 

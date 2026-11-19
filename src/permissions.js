@@ -23,6 +23,8 @@
  */
 
 const MARKET = ['SUPER_ADMIN', 'MARKET_ADMIN', 'MARKET_STAFF']
+const REPORT_ROLES = ['SUPER_ADMIN', 'MARKET_ADMIN', 'SALES_DIRECTOR', 'BOSS']
+const QUOTE_VIEW_ROLES = ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT', 'MARKET_ADMIN', 'BIZ_MANAGER']
 const DEPT_ADMIN = ['SUPER_ADMIN', 'MARKET_ADMIN', 'SALES_DIRECTOR']
 
 /** 模块 → 可见角色 */
@@ -50,17 +52,21 @@ export const MODULE_ROLES = {
   /* 助理要能进：报价单是助理在录（建单、录明细、整理附件），
      但不给他赢单/丢单这类动作 —— 那些由 CAP_ROLES 控制，跟模块可见性是两件事。
      只给入口，不等于给权限。 */
-  quotes: ['SUPER_ADMIN', 'SALES', 'SALES_DIRECTOR', 'BIZ_MANAGER', 'ASSISTANT', 'MARKET_ADMIN'],
+  quotes: QUOTE_VIEW_ROLES,
   opportunity: ['SUPER_ADMIN', 'SALES', 'SALES_DIRECTOR', 'BIZ_MANAGER', 'ASSISTANT'],
   /* 报表：市场部负责人看渠道与处理进度，销售负责人看团队转化，管理层看经营指标 */
-  report: ['SUPER_ADMIN', 'MARKET_ADMIN', 'SALES_DIRECTOR', 'BOSS'],
+  report: REPORT_ROLES,
+  salesReport: REPORT_ROLES,
   activity: MARKET,
   /* 配置：管理员 + 市场部人员（后者只维护「来源」类字典，见 CAP_ROLES.dict.source） */
   settings: ['SUPER_ADMIN', 'MARKET_ADMIN', 'SALES_DIRECTOR', 'MARKET_STAFF'],
 }
 
+const QUOTE_REPORT_ROLES = REPORT_ROLES.filter(role => QUOTE_VIEW_ROLES.includes(role))
+
 /** 页签 → 可见角色（未列出的页签继承模块权限） */
 export const TAB_ROLES = {
+  'salesReport.quote': QUOTE_REPORT_ROLES,
   'lead.create': MARKET,
   'lead.import': MARKET,
   /* 分配台：市场部负责人保留只读可见（他要看自己渠道线索的处理进度），
@@ -111,7 +117,8 @@ export const CAP_ROLES = {
   /* 商务也要能看：合同金额本来就是商务盯的口径，而报价是它的上游 ——
      打开商机只看到「有没有合同」却看不到「报过几次价、报了多少钱」，等于把因果截断。
      只给 view，不给任何写能力。 */
-  'quote.view': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT', 'MARKET_ADMIN', 'BIZ_MANAGER'],
+  'quote.view': QUOTE_VIEW_ROLES,
+  'quote.report': QUOTE_REPORT_ROLES,
   'quote.create': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'],
   'quote.edit': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'],
   'quote.revise': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],
