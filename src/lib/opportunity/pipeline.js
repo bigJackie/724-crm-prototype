@@ -11,6 +11,7 @@ export function pipelineView(row){
   expectedAmount:amount,actualAmount:actual,displayAmount:signed?actual:amount,amountLabel:signed?'签约金额':'预计金额',
   customerName:row.customer_name||'',project_region:row.project_region||'',project_type:row.project_type||'',customer_category:row.customer_category||'',project_source:row.project_source||'',
   expected_month:row.expected_month||(row.expect_sign_date||'').slice(0,7),expected_week:row.expected_week||'',model:row.model??row.products?.[0]?.model??'',quantity:row.quantity??row.products?.[0]?.quantity??null,
+  products:(row.products?.length?row.products:(row.model?[{model:row.model,quantity:row.quantity}]:[])).map(item=>({...item})),
   receivedAmount:received,invoicedAmount:invoiced,unreceivedAmount:signed&&actual!=null&&received!=null?Math.round((actual-received)*100)/100:null,uninvoicedAmount:signed&&actual!=null&&invoiced!=null?Math.round((actual-invoiced)*100)/100:null,
   rowVersion:Number(row.rowVersion||1),isDraft:row.is_draft===true,statusName:row.is_draft?'草稿':signed?'已签约':row.status==='LOSE'?'丢单':'进行中'}
 }

@@ -2207,35 +2207,13 @@ export function getOpportunity(id) {
    那会让他以为换个商机就能操作。 */
 const oppWriteDeny = (me) => ({ code: 403, msg: '该商机不在你的数据范围内，如需操作请联系管理员', cap: 'opportunity.owner' })
 
-export function saveOpportunityStage(id, d) {
-  const data = clone(d || {})
+export function saveOpportunityStage(id) {
   const me = operatorNow()
   if (!canCap(me.role, 'opportunity.stage')) return denyCap(me, 'opportunity.stage', '推进商机阶段')
-  const o = findOpp(id)
-  if (!o) return { code: 500, msg: '商机不存在' }
-  if (!opportunityInScope(o, me)) return oppWriteDeny(me)
-  if (o.status !== 'OPEN') return { code: 500, msg: `商机已${o.status === 'WIN' ? '赢单' : '丢单'}，不可再推进` }
-  const stage = String(data.stage || '')
-  if (!labelOf(OPP_STAGE, stage)) return { code: 500, msg: '商机阶段不在字典内：' + stage }
-  if (stage === 'LOSE') return { code: 500, msg: '丢单请走「丢单」操作并填写原因' }
-  if (data.from_stage && String(data.from_stage) !== String(o.stage)) {
-    return { code: 500, msg: `阶段已变更（当前「${labelOf(OPP_STAGE, o.stage)}」），请刷新后重试` }
-  }
-  /* 阶段只能往前：否则可以从「投标」退回「确认需求」把漏斗刷回去 */
-  const idxOf = (v) => OPP_STAGE.findIndex((x) => x.value === v)
-  if (idxOf(stage) <= idxOf(o.stage)) {
-    return { code: 500, msg: `阶段只能往前推进（当前「${labelOf(OPP_STAGE, o.stage)}」，不能回到「${labelOf(OPP_STAGE, stage)}」）` }
-  }
-  if (data.amount !== undefined) {
-    const amtErr = checkAmount(data.amount, '商机金额')
-    if (amtErr) return { code: 500, msg: amtErr }
-  }
-  const before = o.stage
-  if(o.pipeline_version)return {code:500,msg:'请在商机详情更新项目阶段'}
-  o.stage = stage
-  if (data.amount !== undefined) o.amount = Number(data.amount) || 0
-  if (data.expect_sign_date !== undefined) o.expect_sign_date = String(data.expect_sign_date || '')
-  return { code: 200, msg: `阶段已推进：${labelOf(OPP_STAGE, before) || '—'} → ${labelOf(OPP_STAGE, stage)}`, data: decorateOpp(o) }
+  const row = findOpp(id)
+  if (!row) return {code:500,msg:'商机不存在'}
+  if (!opportunityInScope(row, me)) return oppWriteDeny(me)
+  return {code:500,msg:'请在商机详情更新项目阶段'}
 }
 
 export function winOpportunity(id, d, transaction) {
@@ -2245,7 +2223,7 @@ export function winOpportunity(id, d, transaction) {
   const o = findOpp(id)
   if (!o) return { code: 500, msg: '商机不存在' }
   if (!opportunityInScope(o, me)) return oppWriteDeny(me)
-  if(o.pipeline_version&&transaction!==OPPORTUNITY_SIGNING)return {code:500,msg:'请在商机详情登记签约'}
+  if(transaction!==OPPORTUNITY_SIGNING)return {code:500,msg:'请在商机详情登记签约'}
   if (o.status === 'WIN') return { code: 500, msg: '该商机已赢单' }
   if (o.status === 'LOSE') return { code: 500, msg: '该商机已丢单，不可再赢单' }
   if (data.amount !== undefined) {

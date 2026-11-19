@@ -1,4 +1,6 @@
-import {OPPORTUNITY_SIGNING} from './opportunity-transaction.js'
+import { projectStage } from '../lib/opportunity/pipeline.js'
+import { nextId } from './engine.js'
+import {OPPORTUNITY_SIGNING, opportunityMainQuote} from './opportunity-transaction.js'
 /* 报价单（商机与报价 → 报价单页签）—— 单据本体与状态机。
  *
  * 三条硬规矩（违反会让金额或状态悄悄错）：
@@ -416,14 +418,13 @@ function quoteKey(ref) {
 function quoteRoot(ref){const key=quoteKey(ref);return quotes.find(q=>q.quoteNo===key.no&&Number(q.deleted)!==1)||null}
 function findQuote(ref){const q=quoteRoot(ref),key=quoteKey(ref);return q&&(!key.revision||key.revision===Number(q.revisionNo||1))?q:null}
 function quoteSalesOwner(q){
-  if(q.opportunitySnapshot)return {id:q.opportunitySnapshot.ownerId||null,name:q.opportunitySnapshot.ownerName||'未分配'}
   const opp=opportunities.find(o=>Number(o.oppId)===Number(q.opportunityId))
   if(opp)return {id:opp.owner_user_id||null,name:staffOf(opp.owner_user_id)?.name||opp.ownerName||'未分配'}
   return {id:q.salesOwnerId||null,name:q.salesOwnerId?(q.salesOwnerName||staffOf(q.salesOwnerId)?.name||'-'):'-'}
 }
 function quoteView(q,historical=false){
   const data=clone(q);delete data.revisionHistory
-  const owner=quoteSalesOwner(q);data.salesOwnerId=owner.id;data.salesOwnerName=owner.name
+  const owner=historical&&q.opportunitySnapshot?{id:q.opportunitySnapshot.ownerId,name:q.opportunitySnapshot.ownerName}:quoteSalesOwner(q);data.salesOwnerId=owner.id;data.salesOwnerName=owner.name
   data.companyName=q.companySnapshot?.name_cn || QUOTE_COMPANIES.list.find(c=>c.id===q.companyId)?.name_cn || ''
   data.revisionNo=Number(q.revisionNo||1);data.revisionId=q.revisionId||`${q.quoteNo}:${data.revisionNo}`
   data.revisionRef=`${q.quoteNo}~v${data.revisionNo}`;data.isHistorical=historical
@@ -514,7 +515,17 @@ export function quoteEnums() {
 export function listQuoteOpportunities(){
   const me=operatorNow()
   if(!canCap(me.role,'quote.create')&&!canCap(me.role,'quote.edit'))return denyCap(me,'quote.create','选择报价关联商机')
-  return {code:200,rows:opportunities.filter(o=>!o.deleted&&!o.is_draft&&(me.role==='ASSISTANT'||opportunityInScope(o,me))).slice().sort((a,b)=>String(b.createTime).localeCompare(String(a.createTime))).map(o=>({oppId:o.oppId,opp_no:o.opp_no,opp_name:o.opp_name,ownerId:o.owner_user_id||null,ownerName:staffOf(o.owner_user_id)?.name||o.ownerName||'未分配'}))}
+  const rows = opportunities.filter(o => !o.deleted && !o.is_draft && o.status === 'OPEN'
+    && (me.role === 'ASSISTANT' || opportunityInScope(o, me))).flatMap(o => {
+    const main = opportunityMainQuote(quotes, o)
+    if (main && !quoteInScope(main, me)) return []
+    return [{
+      oppId:o.oppId, opp_no:o.opp_no, opp_name:o.opp_name,
+      ownerId:o.owner_user_id || null, ownerName:staffOf(o.owner_user_id)?.name || o.ownerName || '未分配',
+      quoteType:{维修:'REPAIR',维保:'MAINT'}[o.project_type], existingQuoteRef:main ? quoteView(main).revisionRef : '',
+    }]
+  })
+  return {code:200,rows}
 }
 
 /** 报价负责销售最小目录，供代录指定归属，不返回联系方式等人员详情。 */
@@ -1080,18 +1091,25 @@ export function compareQuoteVersions({fromRef,toRef}={}){
 }
 
 /** 草稿反复编辑不增修订；发出后改价追加草稿版，原版内容、金额与附页永久归档。 */
-export function createQuoteRevision(quoteNo,{reason,rowVersion}={}){
+export function createQuoteRevision(quoteNo,{reason,rowVersion,sourceRevisionRef}={}){
   const me=operatorNow()
   if(!canCap(me.role,'quote.revise'))return denyCap(me,'quote.revise','修订报价单')
   const q=findQuote(quoteNo)
   if(!q)return missingQuote(quoteNo)
   if(!quoteInScope(q,me))return denyOutOfScope()
-  if(!['ISSUED','ACCEPTED','REJECTED','EXPIRED'].includes(q.status))return invalid('只有已发出、客户接受、客户拒绝或过期报价可生成修订版；草稿直接编辑，已转合同或作废单不可修订')
+  const bindingError = quoteBindingError(q, me)
+  if (bindingError) return bindingError
+  const source = sourceRevisionRef && q.revisionHistory?.find(item => quoteKey(sourceRevisionRef).no === q.quoteNo && quoteKey(sourceRevisionRef).revision === item.revisionNo)
+  if (source && source.quoteType !== q.quoteType) return invalid('历史版本的报价类型与当前主单不同')
+  if (sourceRevisionRef && (!source || !source.issuedAt)) return invalid('请选择本报价单已发出的历史修订')
+  if (source && (!source.appendixSnapshot || !source.companySnapshot)) return invalid('该历史版本缺少完整的发出快照，无法原样复用')
+  if (source && !canCap(me.role, 'quote.price') && source.lines.some(line => lineCoefficient(line) !== defaultCoefficient())) return denyCap(me, 'quote.price', '复用历史折扣')
+  if (!(q.status === 'DRAFT' && (source || q.restoredFromRevision)) && !['ISSUED','ACCEPTED','REJECTED','EXPIRED','VOID'].includes(q.status))return invalid('普通草稿直接编辑，已转合同的报价不可修订')
   if(Number(rowVersion)!==Number(q.rowVersion))return fail(new AppError('Q-2002','报价单已变化，请刷新后重试'))
   const text=String(reason||'').trim()
   if(text.length<2)return invalid('修订原因至少 2 个字')
   let lines,totals,needsPricingRefresh=false
-  try {const priced=q.lines.map((line,index)=>priceOneLine(line,index+1,q.quoteType,priceNow(),q.taxRateBp));lines=priced.map(item=>item.line);totals=summarize(priced,q.taxRateBp)}
+  if (!source) try {const priced=q.lines.map((line,index)=>priceOneLine(line,index+1,q.quoteType,priceNow(),q.taxRateBp));lines=priced.map(item=>item.line);totals=summarize(priced,q.taxRateBp)}
   catch(error){if(!(error instanceof AppError))throw error;lines=clone(q.lines);totals={};needsPricingRefresh=true}
   const previous=quoteView(q);delete previous.isHistorical
   q.revisionHistory=[...(q.revisionHistory||[]),previous]
@@ -1101,7 +1119,54 @@ export function createQuoteRevision(quoteNo,{reason,rowVersion}={}){
   q.status='DRAFT';q.rowVersion=Number(q.rowVersion||1)+1;q.updateTime=now();q.updateBy=me.userId;q.updateByName=me.name
   q.lines=lines;Object.assign(q,totals);q.needsPricingRefresh=needsPricingRefresh
   for(const field of ['appendixSnapshot','companySnapshot','rejectReason','voidReason','issuedAt','acceptedAt','contractedAt'])delete q[field]
+  delete q.restoredFromRevision
+  if (source) {
+    const snapshot = clone(source)
+    const fields = ['quoteType','customerCode','customerName','projectName','contactName','contactPhone','companyId','companySnapshot','appendixSnapshot','workOrderNo','workOrderSnapshot','taxRateBp','taxRatesBp','lines','remark','amountInclTaxFen','amountExclTaxFen','taxFen','standardAmountTotalFen','minCoefficientBp','minCoefficientLineNo']
+    for (const field of fields) {
+      delete q[field]
+      if (Object.hasOwn(snapshot, field)) q[field] = snapshot[field]
+    }
+    q.restoredFromRevision = sourceRevisionRef
+  } else {
+    const currentCompany = QUOTE_COMPANIES.list.find(item => item.id === q.companyId && item.enabled !== false)
+    q.companyId = currentCompany?.id || QUOTE_COMPANIES.defaultId
+  }
+  q.validFrom = todayStr()
+  q.validTo = addDays(q.validFrom, VALID_DAYS_BY_TYPE[q.quoteType])
   return {code:200,msg:`已生成 ${q.quoteNo} · v${q.revisionNo} 草稿，原版只读保留`,data:quoteView(q)}
+}
+
+function quoteBindingError(quote, me) {
+  const opportunity = opportunities.find(row => !row.deleted && Number(row.oppId) === Number(quote.opportunityId))
+  if (!opportunity || opportunity.is_draft) return invalid('请先关联正式商机')
+  const expectedType = {维修:'REPAIR',维保:'MAINT'}[opportunity.project_type]
+  if (expectedType && quote.quoteType !== expectedType) return invalid('报价类型须与商机项目类别一致')
+  const main = opportunityMainQuote(quotes, opportunity)
+  if (main && main !== quote) {
+    if (!quoteInScope(main, me)) return denyOutOfScope()
+    return { ...invalid('该商机已有报价主单，请在主单上继续操作'), existingQuoteRef: quoteView(main).revisionRef }
+  }
+  if (opportunity.status !== 'OPEN') return invalid('仅进行中的商机可以继续报价')
+  return null
+}
+
+function registerMainQuote(opportunity, quote, operator) {
+  if (opportunity.main_quote_no === quote.quoteNo && projectStage(opportunity) !== 'VERIFY') return
+  const before = clone({ ...opportunity, pipeline_logs: undefined })
+  opportunity.main_quote_no = quote.quoteNo
+  if (projectStage(opportunity) === 'VERIFY') {
+    opportunity.project_stage = 'QUOTE'
+    opportunity.stage = 'QUOTE'
+  }
+  const at = now()
+  opportunity.rowVersion = Number(opportunity.rowVersion || 1) + 1
+  opportunity.updateTime = at
+  opportunity.update_by = operator.userId
+  opportunity.pipeline_logs = [...(opportunity.pipeline_logs || []), {
+    id: nextId(), action: 'QUOTE', at, actorId: operator.userId, actorName: operator.name,
+    before, after: clone({ ...opportunity, pipeline_logs: undefined }),
+  }]
 }
 
 /**
@@ -1127,6 +1192,7 @@ export function saveQuote(payload) {
     /* 范围门：读被挡住、写也必须挡 —— 否则「看不到却能改」，用户以为没成功、实际数据已经动了。
        顺序是 能力（上面）→ 范围（这里）→ 业务规则（状态/乐观锁）。 */
     if (!quoteInScope(cur, me)) return denyOutOfScope()
+    if (cur.restoredFromRevision) return invalid('历史快照草稿可直接发出，修改请生成按最新配置取价的修订')
     if (cur.status !== EDITABLE) {
       return fail(new AppError('Q-4004',
         `报价单 ${cur.quoteNo} 当前状态「${statusLabelOf(cur.status)}」，`
@@ -1177,15 +1243,21 @@ export function saveQuote(payload) {
     }
   }
 
-  // 商机选填；未绑定可独立报价，已有绑定仍不可更换或清空。
+  // 报价须绑定正式商机，已有绑定不可更换或清空。
   const hasOppKey='opportunityId' in d || 'opportunity_id' in d
   const rawOpp=hasOppKey?pick(d,'opportunityId','opportunity_id'):cur?.opportunityId
   const opportunityId=rawOpp==null||rawOpp===''?null:Number(rawOpp)
   if(cur?.opportunityId && Number(cur.opportunityId)!==opportunityId)return invalid('报价已绑定商机，不可更换或清空')
   if(rawOpp!=null&&rawOpp!==''&&(!Number.isSafeInteger(opportunityId)||opportunityId<=0))return invalid('关联商机编号无效')
   const linkedOpp=opportunityId?opportunities.find(o=>Number(o.oppId)===opportunityId&&!o.deleted):null
-  if(linkedOpp?.is_draft)return invalid('请先完善商机并正式保存')
-  if(opportunityId&&!linkedOpp)return fail(new AppError('Q-4006',`商机不存在或已删除：${opportunityId}`))
+  if (!linkedOpp || linkedOpp.is_draft) return { ...invalid('请先关联正式商机'), field: 'opportunityId' }
+  if (linkedOpp.status !== 'OPEN') return invalid('仅进行中的商机可以继续报价')
+  if (me.role !== 'ASSISTANT' && !opportunityInScope(linkedOpp, me)) return denyOutOfScope()
+  const main = opportunityMainQuote(quotes, linkedOpp)
+  if (main && main !== cur) {
+    if (!quoteInScope(main, me)) return denyOutOfScope()
+    return { ...invalid('该商机已有报价主单，请在主单上继续操作'), existingQuoteRef: quoteView(main).revisionRef }
+  }
   const oppNo=linkedOpp?.opp_no || ''
   const sourceLead=leads.find(lead=>Number(lead.leadId)===Number(linkedOpp?.lead_id))
   const owner=customerOwnerMap[customerCode]
@@ -1197,13 +1269,8 @@ export function saveQuote(payload) {
     boundAt:now(),boundBy:me.userId
   }:null)
 
-  const rawSalesOwner=Object.hasOwn(d,'salesOwnerId')?d.salesOwnerId:cur?.salesOwnerId
-  const manualOwnerId=rawSalesOwner==null||rawSalesOwner===''?null:Number(rawSalesOwner)
-  const manualOwner=manualOwnerId?STAFF.find(person=>person.userId===manualOwnerId&&['SALES','SALES_DIRECTOR'].includes(person.role)):null
-  if(!linkedOpp&&rawSalesOwner!=null&&rawSalesOwner!==''&&!manualOwner)return {...invalid('请选择有效销售负责人'),field:'salesOwnerId'}
-  // 关联商机时只认绑定责任快照，忽略客户端伪造的负责人；无商机允许明确指定。
-  const salesOwnerId=linkedOpp?opportunitySnapshot.ownerId:manualOwnerId
-  const salesOwnerName=linkedOpp?opportunitySnapshot.ownerName:manualOwner?.name||''
+  const salesOwnerId = linkedOpp.owner_user_id || null
+  const salesOwnerName = staffOf(salesOwnerId)?.name || linkedOpp.ownerName || '未分配'
 
   /* 单据类型：新建必须给；更新不给就沿用库里的 —— 后面「行类型与单据类型配对」要用它，
      所以必须在取价之前定好，不能等落库时再兜。 */
@@ -1212,6 +1279,8 @@ export function saveQuote(payload) {
     return invalid(`quoteType 必须是 ${QUOTE_TYPES.map((t) => t.value).join('/')}，收到 ${JSON.stringify(inputType)}`)
   }
   const quoteType = inputType || (cur ? cur.quoteType : '')
+  const expectedType = {维修:'REPAIR',维保:'MAINT'}[linkedOpp.project_type]
+  if (expectedType && quoteType !== expectedType) return invalid('报价类型须与商机项目类别一致')
   if (!quoteType) return invalid(`quoteType 必须是 ${QUOTE_TYPES.map((t) => t.value).join('/')}`)
 
   const taxRateBp = d.taxRateBp === undefined || d.taxRateBp === null || d.taxRateBp === ''
@@ -1310,6 +1379,7 @@ export function saveQuote(payload) {
       deleted: 0,
     }
     quotes.unshift(rec)
+    registerMainQuote(linkedOpp, rec, me)
     return { code: 200, msg: `已创建 ${no}`, data: quoteView(rec) }
   }
 
@@ -1374,6 +1444,7 @@ export function saveQuote(payload) {
   q.updateBy = me.userId
   q.updateByName = me.name
   delete q.needsPricingRefresh
+  registerMainQuote(linkedOpp, q, me)
   const saved = quoteView(q)
   // 提示挂在响应上，不落库：它描述的是「这一次保存发生了什么」，不是单据属性
   if (priceChangeNotice) saved.priceChangeNotice = priceChangeNotice
@@ -1387,6 +1458,9 @@ export function issueQuote(quoteNo) {
   const q = findQuote(quoteNo)
   if (!q) return missingQuote(quoteNo)
   if (!quoteInScope(q, me)) return denyOutOfScope()
+
+  const bindingError = quoteBindingError(q, me)
+  if (bindingError) return bindingError
 
   /* 顺序：状态 → 明细 → 金额，全部通过才落状态。
      先落状态再校验就得回滚，而 mock 里没有事务 —— 宁可不写，也不写一半。 */
@@ -1409,8 +1483,8 @@ export function issueQuote(quoteNo) {
   }
 
   setQuoteStatus(q, 'ISSUED', me)
-  q.appendixSnapshot = { serviceAppendix: QUOTE_SERVICE_CONTENT.map(group => serviceTemplate(group, QUOTE_SERVICE_LEVELS.find(level => level.code === group.levelCode)?.name)), inspectionTemplate: inspectionTemplate(QUOTE_POLICY.inspection_template, QUOTE_INSPECTION_STANDARD), inspectionStandard: clone(QUOTE_INSPECTION_STANDARD) }
-  q.companySnapshot = clone(QUOTE_COMPANIES.list.find((x) => x.id === q.companyId) || QUOTE_COMPANIES.list.find((x) => x.id === QUOTE_COMPANIES.defaultId) || {})
+  if (!q.restoredFromRevision) q.appendixSnapshot = { serviceAppendix: QUOTE_SERVICE_CONTENT.map(group => serviceTemplate(group, QUOTE_SERVICE_LEVELS.find(level => level.code === group.levelCode)?.name)), inspectionTemplate: inspectionTemplate(QUOTE_POLICY.inspection_template, QUOTE_INSPECTION_STANDARD), inspectionStandard: clone(QUOTE_INSPECTION_STANDARD) }
+  if (!q.restoredFromRevision) q.companySnapshot = clone(QUOTE_COMPANIES.list.find((x) => x.id === q.companyId) || QUOTE_COMPANIES.list.find((x) => x.id === QUOTE_COMPANIES.defaultId) || {})
   return { code: 200, msg: `已发出 ${q.quoteNo}`, data: { quoteNo: q.quoteNo, status: q.status, issuedAt: q.issuedAt } }
 }
 
@@ -1467,9 +1541,11 @@ export function rejectQuote(quoteNo, payload) {
 
 /** 转合同：ACCEPTED → CONTRACTED（只有客户接受过的单能进） */
 export function contractQuote(quoteNo, transaction) {
-  const checked=getQuote(quoteNo);if(checked.code!==200)return checked
-  const opp=opportunities.find(o=>Number(o.oppId)===Number(checked.data.opportunityId))
-  if(opp?.pipeline_version&&transaction!==OPPORTUNITY_SIGNING)return invalid('请在商机详情登记签约，以同步签约金额与报价修订')
+  if (transaction !== OPPORTUNITY_SIGNING) {
+    const found = getQuote(quoteNo)
+    if (found.code !== 200) return found
+    return invalid('请在关联商机中登记签约')
+  }
   return moveQuote(quoteNo, { to: 'CONTRACTED', cap: 'quote.contract', label: '转合同' })
 }
 
@@ -1512,7 +1588,10 @@ export function listQuotesByOpportunity(oppId) {
   return {
     code: 200,
     msg: '操作成功',
-    rows: rows.map(q=>getQuote(q.quoteNo).data),
+    rows: rows.map(q => ({
+      ...getQuote(q.quoteNo).data,
+      isOpportunityMain: opportunityMainQuote(quotes, opportunities.find(o => Number(o.oppId) === Number(oppId)) || {oppId}) === q,
+    })),
     ...(rows.length ? {} : { emptyReason: allRows.length ? 'OUT_OF_SCOPE' : 'NO_DATA' }),
   }
 }

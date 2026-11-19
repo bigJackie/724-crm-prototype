@@ -10,10 +10,10 @@ const line={lineType:'MAINT_SERVICE',modelCode:'H100',levelCode:'STANDARD',servi
 const base={quoteType:'MAINT',projectName:'负责人回归项目',customerName:'负责人回归客户',lines:[line]}
 let quote
 setCurrentUserId(1010)
-check('助理可选择最小销售目录，无商机代录保存负责人与真实创建人',()=>{
+check('助理代录使用最小目录，负责人来自商机并独立保留创建人',()=>{
  const owners=Mock.listQuoteSalesOwners();assert.equal(owners.code,200);assert.ok(owners.rows.some(p=>p.userId===1005));assert.ok(owners.rows.every(p=>!('mobile' in p)&&!('dept' in p)))
- const result=Mock.saveQuote({...base,salesOwnerId:1005,salesOwnerName:'伪造姓名'});assert.equal(result.code,200,result.msg);quote=result.data
- assert.equal(quote.salesOwnerName,'卢聪');assert.equal(quote.createBy,1010);assert.equal(quote.createByName,'韩雪');assert.equal(quote.opportunityId,null)
+ const result=Mock.saveQuote({...base,opportunityId:9201,salesOwnerId:1006,salesOwnerName:'伪造姓名'});assert.equal(result.code,200,result.msg);quote=result.data
+ assert.equal(quote.salesOwnerName,'卢聪');assert.equal(quote.createBy,1010);assert.equal(quote.createByName,'韩雪');assert.equal(quote.opportunityId,9201)
 })
 check('指定销售读写同范围，其他销售不能拿单号修改或发出且原数据逐字不变',()=>{
  setCurrentUserId(1005);assert.equal(Mock.getQuote(quote.quoteNo).code,200)
@@ -24,12 +24,10 @@ check('指定销售读写同范围，其他销售不能拿单号修改或发出�
  assert.equal(Mock.saveQuote({...result.data,remark:'越界修改'}).code,403);assert.equal(Mock.issueQuote(quote.quoteNo).code,403);assert.equal(Mock.deleteQuote(quote.quoteNo).code,403);assert.equal(stored(),before)
  setCurrentUserId(1010)
 })
-check('非法负责人不落盘，未指定仍显示横线，已关联负责人由商机强制带出',()=>{
- const before=stored()
- for(const salesOwnerId of [1007,99999,'abc',0]){assert.notEqual(Mock.saveQuote({...base,salesOwnerId}).code,200);assert.equal(stored(),before)}
- const result=Mock.saveQuote({...base,opportunityId:9201,salesOwnerId:1006});assert.equal(result.code,200);assert.equal(result.data.salesOwnerId,1005)
- const changed=Mock.saveQuote({...result.data,salesOwnerId:1006});assert.equal(changed.code,200);assert.equal(changed.data.salesOwnerId,1005)
- const none=Mock.saveQuote(base);assert.equal(none.code,200);assert.equal(none.data.salesOwnerName,'-')
+check('报价负责人不能覆盖商机销售，未绑定不能保存',()=>{
+ const before=stored();assert.notEqual(Mock.saveQuote({...base,salesOwnerId:1005}).code,200);assert.equal(stored(),before)
+ const current=Mock.getQuote(quote.quoteNo).data
+ const changed=Mock.saveQuote({...current,salesOwnerId:1006});assert.equal(changed.code,200);assert.equal(changed.data.salesOwnerId,1005)
 })
 let v1,v2
 check('修订继承负责人与创建人，修改新版不改旧版归属快照',()=>{
@@ -37,6 +35,9 @@ check('修订继承负责人与创建人，修改新版不改旧版归属快照'
  setCurrentUserId(1009)
  const revised=Mock.createQuoteRevision(quote.quoteNo,{reason:'差异与归属回归',rowVersion:v1.rowVersion});assert.equal(revised.code,200);assert.equal(revised.data.salesOwnerId,1005);assert.equal(revised.data.createBy,1010)
  const saved=Mock.saveQuote({...revised.data,salesOwnerId:1006,lines:[{...line,quantity:2,coefficient:85,discountReason:'回归议价',taxRateBp:1300}]});assert.equal(saved.code,200,saved.msg);v2=saved.data
+ const fixture=JSON.parse(stored());const opportunity=fixture.opportunities.find(o=>o.oppId===9201)
+ Object.assign(opportunity,{owner_user_id:1006,ownerName:'陈志远'});disk.set(key,JSON.stringify(fixture));Mock.saveQuotePolicy({defaultCoef:100})
+ v2=Mock.getQuote(v2.revisionRef).data
  assert.equal(Mock.getQuote(v1.revisionRef).data.salesOwnerId,1005);assert.equal(v2.salesOwnerName,'陈志远');assert.equal(v2.createBy,1010)
 })
 check('对比含单价、数量、税率、金额、负责人及附页，查询不写数据',()=>{
@@ -52,7 +53,7 @@ check('对比含单价、数量、税率、金额、负责人及附页，查询�
  assert.deepEqual(Mock.compareQuoteVersions({fromRef:v1.revisionRef,toRef:v2.revisionRef}).data,frozenDiff)
 })
 check('版本对比禁止跨主单/同版及越界，包含创建人和负责人两条可见路径',()=>{
- const other=Mock.saveQuote(base).data
+ const other=Mock.saveQuote({...base,opportunityId:9204}).data
  assert.notEqual(Mock.compareQuoteVersions({fromRef:v1.revisionRef,toRef:other.revisionRef}).code,200)
  assert.notEqual(Mock.compareQuoteVersions({fromRef:v1.revisionRef,toRef:v1.revisionRef}).code,200)
  setCurrentUserId(1005);const before=stored();assert.equal(Mock.compareQuoteVersions({fromRef:v1.revisionRef,toRef:v2.revisionRef}).code,403);assert.equal(stored(),before)

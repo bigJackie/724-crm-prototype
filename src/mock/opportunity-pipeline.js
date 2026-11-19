@@ -1,10 +1,11 @@
 import {opportunities,leads} from './data.js'
-import {QUOTE_MODELS} from './quote-data.js'
+import {QUOTE_MODELS, quotes} from './quote-data.js'
 import {STAFF,demoStaff} from './constants.js'
 import {operatorNow,clone,now,nextId} from './engine.js'
 import {canCap} from '../permissions.js'
 import {opportunityInScope,getOpportunity,winOpportunity,loseOpportunity,listCustomers,getCustomer} from './api.js'
-import {OPPORTUNITY_SIGNING} from './opportunity-transaction.js'
+import {OPPORTUNITY_SIGNING, opportunityMainQuote} from './opportunity-transaction.js'
+import { todayStr } from '../date.js'
 import {getQuote,contractQuote} from './quote.js'
 import {PROJECT_STAGES,PROJECT_TYPES,PROJECT_SOURCES,CUSTOMER_CATEGORIES,SIGN_WEEKS,pipelineView,filterPipelineRows,pipelineSummary,projectStage} from '../lib/opportunity/pipeline.js'
 const bad=(msg,field)=>({code:500,msg,field}),denied=cap=>({code:403,cap,msg:'当前账号无此操作权限'})
@@ -19,14 +20,26 @@ export function saveOpportunity(payload={}){
  if(id){const checked=target(id,cap,payload.rowVersion);if(checked.error)return checked.error;row=checked.row;if(row.status==='LOSE')return bad('丢单商机不可修改')}
  else if(!canCap(me.role,cap))return denied(cap)
  const d={...(row||{}),...clone(payload)},draft=payload.is_draft===true
- if('products' in payload){if(!Array.isArray(payload.products)||payload.products.length>1)return bad('商机仅填写一组型号和数量','model');d.model=payload.products[0]?.model||'';d.quantity=payload.products[0]?.quantity??null}
- d.model=d.model??row?.products?.[0]?.model??'';d.quantity=d.quantity??row?.products?.[0]?.quantity??null
+ const inputProducts = Object.hasOwn(payload, 'products') ? payload.products
+   : Object.hasOwn(payload, 'model') || Object.hasOwn(payload, 'quantity')
+     ? [{model:d.model, quantity:d.quantity}] : (d.products ?? [{model:d.model, quantity:d.quantity}])
+ if (!Array.isArray(inputProducts)) return bad('型号需求须为明细列表','products')
+ const products = inputProducts.map(item => ({
+   model: String(item?.model ?? '').trim(),
+   quantity: item?.quantity == null || item.quantity === '' ? null : Number(item.quantity),
+ }))
  if(row&&!row.is_draft&&draft)return bad('正式商机不能退回草稿')
  const errors={};const required=(key,label)=>{if(!String(d[key]??'').trim())errors[key]=label+'必填'}
  if(!draft){for(const [key,label] of [['opp_name','项目名称'],['customer_name','客户名称'],['project_region','项目归属'],['project_type','项目类别'],['customer_category','客户类别'],['owner_user_id','销售'],['project_source','项目来源'],['expected_month','预计签约月份'],['expected_week','预计签约周'],['tax_rate_bp','税率']])required(key,label)
  if(!amountValid(d.expected_amount))errors.expected_amount='请填写有效金额，最多两位小数'
- if(!String(d.model||'').trim())errors.model='请选择或填写型号'
- if(!['number','string'].includes(typeof d.quantity)||!Number.isSafeInteger(Number(d.quantity))||Number(d.quantity)<=0)errors.quantity='数量须为正整数'
+ if (!products.length || products.some(item => !item.model)) errors.model = '请填写每行型号'
+ }
+ if (products.some(item => (item.quantity != null || !draft) && (!Number.isSafeInteger(item.quantity) || item.quantity <= 0))) {
+   errors.products = '每行数量须为正整数'
+   errors.quantity = errors.products
+ }
+ if (row && opportunityMainQuote(quotes, row) && row.project_type && row.project_type !== d.project_type) {
+   errors.project_type = '已有报价的商机不可更换项目类别'
  }
  const owner=STAFF.find(s=>s.userId===Number(d.owner_user_id)&&['SALES','SALES_DIRECTOR'].includes(s.role));if(!owner)errors.owner_user_id='请选择销售负责人'
  if(me.role==='SALES'&&owner?.userId!==me.userId)errors.owner_user_id='只能创建或维护本人负责的商机'
@@ -43,35 +56,71 @@ export function saveOpportunity(payload={}){
  const before=clone({...row,pipeline_logs:undefined})
  for(const key of ['opp_name','customer_name','customer_code','project_region','project_type','customer_category','project_source','partner_name','expected_month','expected_week','delivery_owner_id','business_owner_id','expected_payment_date','remark'])row[key]=String(d[key]??'').trim()
  row.owner_user_id=owner.userId;row.ownerName=owner.name;row.is_draft=draft;row.pipeline_version=1;row.tax_rate_bp=d.tax_rate_bp==null||d.tax_rate_bp===''?null:Number(d.tax_rate_bp)
- row.expected_amount=d.expected_amount==null||d.expected_amount===''?null:Math.round(Number(d.expected_amount)*100)/100;row.amount=row.expected_amount??0;row.model=String(d.model||'').trim();row.quantity=d.quantity==null||d.quantity===''?null:Number(d.quantity);delete row.products;row.project_stage=row.project_stage||projectStage(row)
+ row.expected_amount=d.expected_amount==null||d.expected_amount===''?null:Math.round(Number(d.expected_amount)*100)/100;row.amount=row.expected_amount??0;row.products=products;row.model=products[0]?.model||'';row.quantity=products[0]?.quantity??null;row.project_stage=row.project_stage||projectStage(row)
  audit(row,id?'EDIT':'CREATE',before,me);return result(row)
 }
-export function saveOpportunityProjectStage(id,payload={}){
- const t=target(id,'opportunity.stage',payload.rowVersion);if(t.error)return t.error;const {row,me}=t
- if(row.is_draft||row.status==='LOSE')return bad('请先完善正式商机，丢单商机不能推进')
- const current=PROJECT_STAGES.findIndex(s=>s.value===projectStage(row)),next=PROJECT_STAGES.findIndex(s=>s.value===payload.project_stage)
- if(['DELIVERY','ACCEPTED'].includes(payload.project_stage)&&row.status!=='WIN')return bad('请先登记签约，再进入交付或验收')
- if(next<=current)return bad('请选择后续项目阶段')
- const before=clone({...row,pipeline_logs:undefined});row.project_stage=payload.project_stage;if(row.status==='OPEN')row.stage=({VERIFY:'NEED',QUOTE:'QUOTE',NEGOTIATION:'BID'}[row.project_stage])||row.stage
- audit(row,'STAGE',before,me);return result(row)
+export function saveOpportunityProjectStage(id, payload = {}) {
+ const completing = payload.project_stage === 'ACCEPTED'
+ const t = target(id, completing ? 'opportunity.complete' : 'opportunity.stage', payload.rowVersion)
+ if (t.error) return t.error
+ const {row, me} = t
+ if (row.is_draft || row.status !== 'WIN') return bad('报价和签约阶段由单据自动推进，请先登记签约')
+ const current = projectStage(row)
+ if (current === 'NEGOTIATION' && payload.project_stage === 'DELIVERY') {
+   const before = clone({...row, pipeline_logs:undefined})
+   row.project_stage = 'DELIVERY'
+   audit(row, 'STAGE', before, me)
+   return result(row)
+ }
+ if (current !== 'DELIVERY' || !completing) return bad('请依次推进交付和验收完成')
+ if (!['SUPER_ADMIN','SALES_DIRECTOR'].includes(me.role)
+   && ![row.create_by,row.owner_user_id].some(userId => Number(userId) === Number(me.userId))) {
+   return {code:403,msg:'仅创建人、负责销售或有权限的销售负责人可确认完成'}
+ }
+ if (!validDate(payload.completed_date) || payload.completed_date > todayStr() || payload.completed_date < (row.sign_date || '')) {
+   return bad('请填写有效的实际结束日期','completed_date')
+ }
+ const evidence = String(payload.completion_evidence || '').trim()
+ if (!evidence) return bad('请填写项目结束依据','completion_evidence')
+ const amounts = pipelineView(row)
+ if (amounts.receivedAmount == null || amounts.unreceivedAmount !== 0) return bad('请先确认全部款项已收齐')
+ const before = clone({...row, pipeline_logs:undefined})
+ Object.assign(row, {project_stage:'ACCEPTED', completed_date:payload.completed_date, completion_evidence:evidence})
+ audit(row, 'STAGE', before, me)
+ return result(row)
 }
 export function saveOpportunitySigning(id,payload={}){
  const t=target(id,'opportunity.win',payload.rowVersion);if(t.error)return t.error;const {row,me}=t
  if(row.is_draft||row.status!=='OPEN')return bad('只有正式进行中的商机可以登记签约')
- if(!amountValid(payload.contract_amount)||Number(payload.contract_amount)<=0)return bad('请填写大于零的实际签约金额','contract_amount')
- if(!validDate(payload.sign_date))return bad('请选择签约日期','sign_date')
- let quote=null
- if(payload.quote_ref){const found=getQuote(payload.quote_ref);if(found.code!==200)return found;quote=found.data;if(quote.isHistorical||quote.status!=='ACCEPTED'||Number(quote.opportunityId)!==Number(id))return bad('请选择本商机当前已接受的报价版本');if(!canCap(me.role,'quote.contract'))return denied('quote.contract');if(Math.round(Number(payload.contract_amount)*100)!==quote.amountInclTaxFen)return bad('签约金额须与所选报价修订的含税金额一致','contract_amount')}
- const before=clone({...row,pipeline_logs:undefined}),stage=projectStage(row)
- // 同步事务：报价迁移完成后，已预检的商机写入没有剩余可失败条件。
- if(quote){const moved=contractQuote(quote.revisionRef,OPPORTUNITY_SIGNING);if(moved.code!==200)return moved}
- const written=winOpportunity(id,{contract_amount:Number(payload.contract_amount),sign_date:payload.sign_date,order_no:String(payload.order_no||'').trim()},OPPORTUNITY_SIGNING);if(written.code!==200)return written
- row.project_stage=PROJECT_STAGES.findIndex(s=>s.value===stage)<2?'NEGOTIATION':stage;row.signed_quote_ref=quote?.revisionRef||''
+ if (!validDate(payload.sign_date)) return bad('请选择签约日期','sign_date')
+ if (!payload.quote_ref) return bad('请选择当前已被客户接受的报价','quote_ref')
+ const found = getQuote(payload.quote_ref)
+ if (found.code !== 200) return found
+ const quote = found.data
+ if (quote.isHistorical || quote.status !== 'ACCEPTED' || Number(quote.opportunityId) !== Number(id)
+   || opportunityMainQuote(quotes, row)?.quoteNo !== quote.quoteNo) {
+   return bad('请选择本商机报价主单当前已接受的修订','quote_ref')
+ }
+ if (!canCap(me.role,'quote.contract')) return denied('quote.contract')
+ if (!Number.isSafeInteger(quote.amountInclTaxFen) || quote.amountInclTaxFen <= 0 || quote.amountInclTaxFen > 100_000_000_000
+   || (payload.contract_amount != null && Math.round(Number(payload.contract_amount)*100) !== quote.amountInclTaxFen)) {
+   return bad('签约金额须与报价含税金额一致，且不超过十亿元','contract_amount')
+ }
+ const before = clone({...row,pipeline_logs:undefined})
+ const moved = contractQuote(quote.revisionRef,OPPORTUNITY_SIGNING)
+ if (moved.code !== 200) return moved
+ const written = winOpportunity(id, {contract_amount:quote.amountInclTaxFen/100, sign_date:payload.sign_date, order_no:String(payload.order_no||'').trim()}, OPPORTUNITY_SIGNING)
+ if (written.code !== 200) return written
+ row.project_stage = 'NEGOTIATION'
+ row.main_quote_no = quote.quoteNo
+ row.signed_quote_ref = quote.revisionRef
+ row.signed_products = quote.lines.map(line => ({model:line.modelCode, quantity:line.quantity}))
  audit(row,'SIGN',before,me);return result(row)
 }
 export function saveOpportunityFinance(id,payload={}){
  const t=target(id,'opportunity.finance',payload.rowVersion);if(t.error)return t.error;const {row,me}=t
  if(row.status!=='WIN')return bad('请先登记签约')
+ if (projectStage(row) === 'ACCEPTED' && row.completion_evidence && Number(payload.received_amount) !== Number(row.contract_amount)) return bad('已完成商机的回款必须保持结清','received_amount')
  for(const key of ['received_amount','invoiced_amount'])if(payload[key]!=null&&payload[key]!==''&&(!amountValid(payload[key])||Number(payload[key])>Number(row.contract_amount)))return bad('累计金额须在零与实际签约金额之间，最多两位小数',key)
  if(payload.expected_payment_date&&!validDate(payload.expected_payment_date))return bad('请选择有效日期','expected_payment_date')
  const before=clone({...row,pipeline_logs:undefined});for(const key of ['received_amount','invoiced_amount'])row[key]=payload[key]==null||payload[key]===''?null:Math.round(Number(payload[key])*100)/100
@@ -86,5 +135,5 @@ export function getOpportunityQuotePrefill(id){
  const found=getOpportunity(Number(id));if(found.code!==200)return found;const o=found.data.opp
  if(o.isDraft)return bad('请先完善商机并正式保存')
  const customer=o.customerCode?getCustomer(o.customerCode):null,c=customer?.code===200?customer.data.customer||customer.data:null
- return {code:200,data:{opportunityId:o.oppId,oppNo:o.opp_no,projectName:o.opp_name,customerCode:o.customerCode||'',customerName:o.customerName,contactName:c?.contactName||'',contactPhone:c?.contactPhone||'',salesOwnerId:o.owner_user_id,salesOwnerName:o.ownerName,quoteType:({'维修':'REPAIR','维保':'MAINT'})[o.project_type]||'',modelCode:o.model,quantity:o.quantity,taxRateBp:o.tax_rate_bp}}
+ return {code:200,data:{opportunityId:o.oppId,oppNo:o.opp_no,projectName:o.opp_name,customerCode:o.customerCode||'',customerName:o.customerName,contactName:c?.contactName||'',contactPhone:c?.contactPhone||'',salesOwnerId:o.owner_user_id,salesOwnerName:o.ownerName,quoteType:({'维修':'REPAIR','维保':'MAINT'})[o.project_type]||'',modelCode:o.model,quantity:o.quantity,products:o.products,taxRateBp:o.tax_rate_bp}}
 }

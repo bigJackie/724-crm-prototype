@@ -23,13 +23,13 @@
         <el-table-column label="状态" width="90"><template #default="{row}"><QuoteStatusTag :status="row.status" :label="enumLabel(enums.statuses,row.status)"/><div v-if="row.needsPricingRefresh" class="danger-text table-sub">待重新核价</div></template></el-table-column>
         <el-table-column label="最差行折扣" width="70" align="right"><template #default="{row}"><b>{{ row.minCoefficientBp == null ? '—' : row.minCoefficientBp / 100 + '%' }}</b><div class="table-sub">第 {{ row.minCoefficientLineNo || '—' }} 行</div></template></el-table-column>
         <el-table-column label="含税合计（元）" min-width="112" show-overflow-tooltip align="right"><template #default="{row}"><b>{{ fenToYuanText(row.amountInclTaxFen) }}</b></template></el-table-column>
-        <el-table-column label="操作" width="176" fixed="right" class-name="quote-action-column"><template #default="{row}"><div class="row-actions"><el-button link type="primary" @click="preview(row)">预览</el-button><el-button v-if="row.status==='DRAFT' && can('quote.edit')" link type="primary" @click="edit(row)">编辑</el-button><el-dropdown trigger="click"><el-button link type="primary" :icon="MoreFilled" aria-label="更多操作" title="更多操作"/><template #dropdown><el-dropdown-menu>
+        <el-table-column label="操作" width="176" fixed="right" class-name="quote-action-column"><template #default="{row}"><div class="row-actions"><el-button link type="primary" @click="preview(row)">预览</el-button><el-button v-if="row.status==='DRAFT' && !row.restoredFromRevision && can('quote.edit')" link type="primary" @click="edit(row)">编辑</el-button><el-dropdown trigger="click"><el-button link type="primary" :icon="MoreFilled" aria-label="更多操作" title="更多操作"/><template #dropdown><el-dropdown-menu>
           <el-dropdown-item v-if="row.status==='DRAFT' && can('quote.issue')" @click="issue(row)">发出报价</el-dropdown-item>
           <el-dropdown-item v-if="can('quote.create')" @click="router.push({path:'/quote/new',query:{copyFrom:row.revisionRef}})">复制新建</el-dropdown-item>
           <el-dropdown-item v-if="row.status==='ISSUED' && can('quote.revise')" @click="withdraw(row)">撤回（回草稿）</el-dropdown-item><el-dropdown-item v-if="row.status==='ISSUED' && can('quote.accept')" @click="openFeedback(row)">登记客户反馈</el-dropdown-item>
-          <el-dropdown-item v-if="['ISSUED','ACCEPTED','REJECTED','EXPIRED'].includes(row.status) && can('quote.revise')" @click="revise(row)">改价（生成 v{{ row.revisionNo+1 }}）</el-dropdown-item>
+          <el-dropdown-item v-if="(['ISSUED','ACCEPTED','REJECTED','EXPIRED','VOID'].includes(row.status)||row.status==='DRAFT'&&row.restoredFromRevision) && can('quote.revise')" @click="revise(row)">改价（生成 v{{ row.revisionNo+1 }}）</el-dropdown-item>
           <el-dropdown-item @click="openHistory(row)">历史版本</el-dropdown-item>
-          <el-dropdown-item v-if="row.status==='ACCEPTED' && can('quote.contract')" @click="contract(row)">转合同</el-dropdown-item>
+          <el-dropdown-item v-if="row.status==='ACCEPTED' && can('quote.contract')" @click="contract(row)">登记签约</el-dropdown-item>
           <el-dropdown-item v-if="!['VOID','CONTRACTED','REJECTED'].includes(row.status) && can('quote.void')" divided @click="voidRow(row)"><span class="danger-text">作废</span></el-dropdown-item>
           <el-dropdown-item v-if="row.status==='DRAFT' && row.revisionNo===1 && can('quote.delete')" divided @click="deleteRow(row)"><span class="danger-text">删除</span></el-dropdown-item>
         </el-dropdown-menu></template></el-dropdown></div></template></el-table-column>
@@ -66,7 +66,11 @@ function edit(row){router.push(`/quote/${row.revisionRef || row.quoteNo}`)}
 function notify(r){if(r.code!==200){ElMessage.error(r.msg);return false}ElMessage.success(r.msg);load();return true}
 async function confirm(message,title='确认操作',danger=false){try{await ElMessageBox.confirm(message,title,{type:'warning',confirmButtonText:'确认',cancelButtonText:'取消',...(danger?{confirmButtonClass:'el-button--danger'}:{})});return true}catch{return false}}
 async function issue(row){if(await confirm('发出后本版内容和金额冻结，确认发出？','发出报价'))notify(Mock.issueQuote(row.revisionRef || row.quoteNo))}
-async function contract(row){if(row.opportunityId&&Mock.getOpportunity(row.opportunityId).data?.opp?.status==='OPEN'){router.push({path:'/opportunity/'+row.opportunityId,query:{signQuote:row.revisionRef||row.quoteNo}});return}if(await confirm('确认将客户已接受的报价转合同？','转合同'))notify(Mock.contractQuote(row.revisionRef || row.quoteNo))}
+function contract(row){
+ const result=Mock.getOpportunity(row.opportunityId)
+ if(result.code!==200 || result.data?.opp?.status!=='OPEN')return ElMessage.warning('请在进行中的关联商机内登记签约')
+ router.push({path:'/opportunity/'+row.opportunityId,query:{signQuote:row.revisionRef||row.quoteNo}})
+}
 async function deleteRow(row){if(await confirm(`确认删除草稿 ${row.quoteNo}？`,'删除报价单',true))notify(Mock.deleteQuote(row.revisionRef || row.quoteNo))}
 async function voidRow(row){try{const {value}=await ElMessageBox.prompt('请输入作废原因（至少 2 个字）','作废报价单',{inputValidator:v=>String(v||'').trim().length>=2||'请填写至少 2 个字的原因',confirmButtonText:'确认作废',confirmButtonClass:'el-button--danger',cancelButtonText:'取消',type:'warning'});notify(Mock.voidQuote(row.revisionRef || row.quoteNo,{reason:value}))}catch{}}
 function openFeedback(row){Object.assign(feedback,{visible:true,quoteNo:row.quoteNo,revisionRef:row.revisionRef,result:'ACCEPTED',reason:'',error:''})}

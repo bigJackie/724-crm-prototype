@@ -11,22 +11,18 @@ const key=`crm-mock:v${Mock.storageVersion}:crm`,stored=()=>disk.get(key)
 let count=0
 function check(name,fn){fn();count++;console.log('PASS '+name)}
 const maint={lineType:'MAINT_SERVICE',modelCode:'H100',levelCode:'STANDARD',serviceYears:1,quantity:1,coefficient:100}
-check('商机与工单均选填，维保维修可独立创建发出，负责人显示横线且创建人独立留存',()=>{
+check('维修与维保报价均须绑定正式商机，工单仍可留空',()=>{
  Mock.saveQuotePolicy({defaultCoef:100})
  const rc=Mock.quoteEnums().data.repairCodes[0]
  for(const [quoteType,line] of [['MAINT',maint],['REPAIR',{lineType:'REPAIR_ITEM',modelCode:'H100',repairCode:rc.repairCode,quantity:1,coefficient:100}]]){
-  setCurrentUserId(1005)
-  const result=Mock.saveQuote({quoteType,customerName:'独立报价回归',lines:[line]});assert.equal(result.code,200,result.msg)
-  const created=result.data;assert.equal(created.opportunityId,null);assert.equal(created.salesOwnerName,'-');assert.equal(created.salesOwnerId,null);assert.equal(created.createByName,'卢聪');assert.ok(!created.workOrderNo)
-  assert.equal(Mock.issueQuote(created.quoteNo).code,200)
-  setCurrentUserId(1006);assert.equal(Mock.getQuote(created.quoteNo).code,403)
-  setCurrentUserId(1009)
-  const wb=quoteWorkbook([Mock.getQuote(created.quoteNo).data],Mock.quoteEnums().data)
-  const rows=XLSX.utils.sheet_to_json(wb.Sheets.报价基础信息,{header:1})
-  assert.equal(rows[1][9],'-')
+  const before=stored()
+  assert.notEqual(Mock.saveQuote({quoteType,customerName:'独立报价回归',lines:[line]}).code,200)
+  assert.equal(stored(),before)
  }
- assert.ok(!Mock.listQuotes({}).filterOptions.salesOwners.includes('-'))
 })
+const fixture=JSON.parse(stored())
+fixture.opportunities.push({...fixture.opportunities.find(o=>o.oppId===9201),oppId:99201,opp_no:'OPP99201',lead_id:null})
+disk.set(key,JSON.stringify(fixture));Mock.saveQuotePolicy({defaultCoef:100})
 check('非法商机关联仍拒绝且不改变原数据',()=>{
  const before=stored()
  for(const opportunityId of [999999,'bad',-1,0,1.5]){assert.notEqual(Mock.saveQuote({opportunityId,quoteType:'MAINT',customerName:'关联回归客户',lines:[maint]}).code,200);assert.equal(stored(),before)}
@@ -36,7 +32,7 @@ check('助理代录保留最小商机目录，绑定不授予商机详情权限'
  setCurrentUserId(1010)
  const opp=Mock.listQuoteOpportunities().rows.find(o=>o.oppId===9201);assert.ok(opp);assert.equal(opp.amount,undefined)
  assert.equal(Mock.getOpportunity(9201).code,403)
- const r=Mock.saveQuote({opportunityId:9201,quoteType:'MAINT',projectName:'助理代录',customerName:'代录责任链客户',lines:[maint]});assert.equal(r.code,200,r.msg)
+ const r=Mock.saveQuote({opportunityId:99201,quoteType:'MAINT',projectName:'助理代录',customerName:'代录责任链客户',lines:[maint]});assert.equal(r.code,200,r.msg)
  assert.equal(r.data.salesOwnerName,'卢聪');assert.equal(Mock.getOpportunity(9201).code,403)
  setCurrentUserId(1009)
 })
@@ -68,8 +64,8 @@ check('维保默认365天，维修默认90天',()=>{
  const days=(from,to)=>(Date.parse(to+'T00:00:00Z')-Date.parse(from+'T00:00:00Z'))/86400000
  assert.equal(days(q.validFrom,q.validTo),365)
  const rc=Mock.quoteEnums().data.repairCodes[0]
- const repair=Mock.saveQuote({opportunityId:9201,quoteType:'REPAIR',projectName:'维修90天',customerName:'有效期客户',lines:[{lineType:'REPAIR_ITEM',modelCode:'H100',repairCode:rc.repairCode,quantity:1,coefficient:100}]})
- assert.equal(repair.code,200);assert.equal(days(repair.data.validFrom,repair.data.validTo),90)
+ const repair=Mock.saveQuote({opportunityId:9204,quoteType:'REPAIR',projectName:'维修90天',customerName:'有效期客户',lines:[{lineType:'REPAIR_ITEM',modelCode:'H100',repairCode:rc.repairCode,quantity:1,coefficient:100}]})
+ assert.equal(repair.code,200);assert.equal(days(repair.data.validFrom,repair.data.validTo),90);assert.equal(repair.data.workOrderNo,'');assert.equal(Mock.issueQuote(repair.data.revisionRef).code,200)
 })
 check('四项独立模糊筛选且销售用商机负责人，不用录入人',()=>{
  assert.equal(Mock.listQuotes({quoteNo:q.quoteNo.slice(-5),customer:'星河',project:'集群',salesOwner:'卢'}).rows[0].quoteNo,q.quoteNo)

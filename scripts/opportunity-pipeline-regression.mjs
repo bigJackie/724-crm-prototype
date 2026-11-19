@@ -6,7 +6,7 @@ const {pipelineChanges}=await import('../src/lib/opportunity/changes.js')
 const key='crm-mock:v'+Mock.storageVersion+':crm',as=setCurrentUserId
 let count=0;const check=(label,test)=>{assert.ok(test,label);count++;console.log('PASS '+label)}
 as(1009);Mock.saveQuotePolicy({defaultCoef:100})
-const old=Mock.getOpportunity(9201).data.opp,base={opp_name:'Pipeline回归项目',customer_name:'未建档客户',project_region:'北京',project_type:'维修',customer_category:'NEW_LOGO',owner_user_id:1005,project_source:'自主挖掘',expected_month:'2026-12',expected_week:'第三周',tax_rate_bp:600,expected_amount:120000.01,model:'不在价格库型号',quantity:2,is_draft:false}
+const old=Mock.getOpportunity(9201).data.opp,base={opp_name:'Pipeline回归项目',customer_name:'未建档客户',project_region:'北京',project_type:'维保',customer_category:'NEW_LOGO',owner_user_id:1005,project_source:'自主挖掘',expected_month:'2026-12',expected_week:'第三周',tax_rate_bp:600,expected_amount:120000.01,model:'不在价格库型号',quantity:2,is_draft:false}
 const raw=id=>JSON.stringify(JSON.parse(mem.get(key)).opportunities.find(o=>o.oppId===id))
 let prior=JSON.parse(mem.get(key)).opportunities.length
 let r=Mock.saveOpportunity({...base,model:'',quantity:null});check('正式必填错误不创建记录',r.code!==200&&r.fields.model&&JSON.parse(mem.get(key)).opportunities.length===prior)
@@ -18,23 +18,37 @@ let before=raw(id);check('缺乐观锁拒绝且原始记录不变',Mock.saveOppo
 for(const bad of [{expected_amount:-1},{expected_amount:1.001},{tax_rate_bp:700},{expected_payment_date:'2026-02-31'},{quantity:1.5}]){r=Mock.saveOpportunity({...base,...bad,oppId:id,rowVersion:o.rowVersion});check('非法字段拒绝 '+Object.keys(bad)[0],r.code!==200&&raw(id)===before)}
 as(1006);for(const fn of [()=>Mock.saveOpportunity({...base,oppId:id,rowVersion:o.rowVersion}),()=>Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,project_stage:'QUOTE'}),()=>Mock.saveOpportunitySigning(id,{rowVersion:o.rowVersion,contract_amount:1,sign_date:'2026-11-19'}),()=>Mock.saveOpportunityFinance(id,{rowVersion:o.rowVersion,received_amount:0}),()=>Mock.saveOpportunityLoss(id,{rowVersion:o.rowVersion,lose_reason:'OTHER'})]){r=fn();check('越界写403且逐字未变',r.code===403&&raw(id)===before)}
 check('越界读403且统计不可见',Mock.getOpportunity(id).code===403&&Mock.reportPipeline({keyword:o.opp_no}).data.total===0)
-as(1005);r=Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,project_stage:'QUOTE'});o=r.data.opp;check('阶段报价自动30%',o.successRate===30)
-before=raw(id);check('签约前禁止进入交付',Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,project_stage:'DELIVERY'}).code!==200&&raw(id)===before)
+as(1005)
+const line={lineType:'MAINT_SERVICE',modelCode:'H100',serviceYears:3,levelCode:'STANDARD',quantity:1}
+check('报价不能手动推进',Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,project_stage:'QUOTE'}).code!==200&&raw(id)===before)
+const created=Mock.saveQuote({opportunityId:id,quoteType:'MAINT',customerName:base.customer_name,lines:[line]})
+check('创建报价后自动进入30%',created.code===200&&(o=Mock.getOpportunity(id).data.opp).successRate===30)
+const firstQuote=created.data
+before=raw(id);check('签约前禁止进入交付或无报价签约',Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,project_stage:'DELIVERY'}).code!==200&&Mock.saveOpportunitySigning(id,{rowVersion:o.rowVersion,sign_date:'2026-11-19'}).code!==200&&raw(id)===before)
 check('旧赢单接口不能绕过新商机签约校验',Mock.winOpportunity(id,{contract_amount:1}).code!==200&&raw(id)===before)
-r=Mock.saveOpportunitySigning(id,{rowVersion:o.rowVersion,contract_amount:100000,sign_date:'2026-11-19',order_no:'HT-TEST'});o=r.data.opp;check('签约即赢单并至少进入合同阶段，预计金额独立保留',o.status==='WIN'&&o.actualAmount===100000&&o.expectedAmount===120000.01&&o.successRate===50)
+Mock.issueQuote(firstQuote.revisionRef);Mock.acceptQuote(firstQuote.revisionRef)
+const actual=firstQuote.amountInclTaxFen/100
+r=Mock.saveOpportunitySigning(id,{rowVersion:o.rowVersion,quote_ref:firstQuote.revisionRef,sign_date:'2026-11-19',order_no:'HT-TEST'});o=r.data.opp;check('签约自动进入50%，预计金额独立保留',o.status==='WIN'&&o.actualAmount===actual&&o.expectedAmount===120000.01&&o.successRate===50)
 check('款票未录入时汇总不伪装为零',Mock.reportPipeline({keyword:o.opp_no}).data.receivedAmount===null)
 before=raw(id);check('重复签约不会覆盖金额',Mock.saveOpportunitySigning(id,{rowVersion:o.rowVersion,contract_amount:200000,sign_date:'2026-11-19'}).code!==200&&raw(id)===before)
-as(1009);r=Mock.saveOpportunityFinance(id,{rowVersion:o.rowVersion,received_amount:0,invoiced_amount:null});o=r.data.opp;check('款票0与空值区分，未回款基于实际签约额',o.receivedAmount===0&&o.unreceivedAmount===100000&&o.uninvoicedAmount===null)
-before=raw(id);check('超签约金额款票拒绝且不变',Mock.saveOpportunityFinance(id,{rowVersion:o.rowVersion,received_amount:100000.01,invoiced_amount:0}).code!==200&&raw(id)===before)
-r=Mock.saveOpportunityFinance(id,{rowVersion:o.rowVersion,received_amount:30000.01,invoiced_amount:50000});o=r.data.opp;check('回款与开票独立累计，未收未票准确',o.unreceivedAmount===69999.99&&o.uninvoicedAmount===50000)
+as(1009);r=Mock.saveOpportunityFinance(id,{rowVersion:o.rowVersion,received_amount:0,invoiced_amount:null});o=r.data.opp;check('款票0与空值区分，未回款基于实际签约额',o.receivedAmount===0&&o.unreceivedAmount===actual&&o.uninvoicedAmount===null)
+before=raw(id);check('超签约金额款票拒绝且不变',Mock.saveOpportunityFinance(id,{rowVersion:o.rowVersion,received_amount:actual+0.01,invoiced_amount:0}).code!==200&&raw(id)===before)
+r=Mock.saveOpportunityFinance(id,{rowVersion:o.rowVersion,received_amount:1.01,invoiced_amount:2});o=r.data.opp;check('回款与开票独立累计，未收未票准确',o.unreceivedAmount===Math.round((actual-1.01)*100)/100&&o.uninvoicedAmount===actual-2)
 r=Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,project_stage:'DELIVERY'});o=r.data.opp;check('签约后可继续交付80%',o.status==='WIN'&&o.successRate===80)
-r=Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,project_stage:'ACCEPTED'});o=r.data.opp;check('验收100%不会自动结清款票',o.successRate===100&&o.unreceivedAmount===69999.99)
-const summary=Mock.reportPipeline({keyword:o.opp_no}).data;check('列表报表同口径，已签金额不按80/100%折算或计入预计',summary.total===1&&summary.openAmount===0&&summary.contractAmount===100000&&summary.receivedAmount===30000.01)
+const complete={project_stage:'ACCEPTED',completed_date:'2026-11-19',completion_evidence:'验收记录 QA-01'}
+before=raw(id);check('未收齐款不可完成，记录不变',Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,...complete}).code!==200&&raw(id)===before)
+o=Mock.saveOpportunityFinance(id,{rowVersion:o.rowVersion,received_amount:actual,invoiced_amount:2}).data.opp
+before=raw(id);check('收齐款也需要填写有效结束日期和项目结束依据',Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,...complete,completed_date:'2026-02-31'}).code!==200&&Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,...complete,completion_evidence:''}).code!==200&&raw(id)===before)
+as(1005);r=Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,...complete});o=r.data.opp
+check('符合条件后负责销售可完成，开票独立',o.successRate===100&&o.unreceivedAmount===0&&o.uninvoicedAmount===actual-2&&o.completion_evidence===complete.completion_evidence)
+as(1009);before=raw(id);check('完成后回款不能退回未结清',Mock.saveOpportunityFinance(id,{rowVersion:o.rowVersion,received_amount:0,invoiced_amount:2}).code!==200&&raw(id)===before)
+const summary=Mock.reportPipeline({keyword:o.opp_no}).data;check('已签金额不按交付阶段折算',summary.total===1&&summary.openAmount===0&&summary.contractAmount===actual&&summary.receivedAmount===actual)
 check('阶段回退拒绝',Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,project_stage:'QUOTE'}).code!==200)
-check('全部变更带操作者、前后快照',o.pipeline_logs.length===7&&o.pipeline_logs.every(l=>l.actorId&&l.at&&l.before&&l.after&&!l.after.pipeline_logs))
-check('变更按字段可读输出',pipelineChanges(o.pipeline_logs.find(l=>l.action==='SIGN'),Mock.opportunityPipelineEnums().data).some(t=>t.includes('实际签约金额：— → ¥100,000.00')))
+check('全部变更带操作者、前后快照',o.pipeline_logs.length===8&&o.pipeline_logs.every(l=>l.actorId&&l.at&&l.before&&l.after&&!l.after.pipeline_logs))
+check('变更按字段可读输出',pipelineChanges(o.pipeline_logs.find(l=>l.action==='SIGN'),Mock.opportunityPipelineEnums().data).some(t=>t.startsWith('实际签约金额：— → ¥')))
 r=Mock.saveOpportunity({...base,opp_name:'关联报价签约'});let bound=r.data.opp
 const q=Mock.saveQuote({opportunityId:bound.oppId,quoteType:'MAINT',customerName:base.customer_name,lines:[{lineType:'MAINT_SERVICE',modelCode:'H100',serviceYears:3,levelCode:'STANDARD',quantity:1}]}).data
+bound=Mock.getOpportunity(bound.oppId).data.opp
 Mock.issueQuote(q.quoteNo);Mock.acceptQuote(q.quoteNo)
 before=raw(bound.oppId);const quoteBefore=JSON.stringify(Mock.getQuote(q.quoteNo).data)
 r=Mock.saveOpportunitySigning(bound.oppId,{rowVersion:bound.rowVersion,contract_amount:1,sign_date:'2026-11-19',quote_ref:q.revisionRef});check('报价金额不一致拒绝，商机与报价均不变',r.code!==200&&raw(bound.oppId)===before&&JSON.stringify(Mock.getQuote(q.quoteNo).data)===quoteBefore)

@@ -44,13 +44,13 @@ check('备件档位允许删除，不再提供新备件行且已发快照不变'
 })
 check('项目名称、序列号和维修内容在单据中保存并冻结',()=>{
  const code=enums().repairCodes[0]
- const r=Mock.saveQuote({opportunityId:9204,quoteType:'REPAIR',customerName:'维修回归客户',projectName:'序列号报价',workOrderNo:'QY-B-20261118-01-C-1',contactPhone:'138-0000-0000',lines:[{lineType:'REPAIR_ITEM',modelCode:'H100',repairCode:code.repairCode,serialNo:'SN-XYZ',quantity:2,coefficient:100}]})
+ const r=Mock.saveQuote({opportunityId:9202,quoteType:'REPAIR',customerName:'维修回归客户',projectName:'序列号报价',workOrderNo:'QY-B-20261118-01-C-1',contactPhone:'138-0000-0000',lines:[{lineType:'REPAIR_ITEM',modelCode:'H100',repairCode:code.repairCode,serialNo:'SN-XYZ',quantity:2,coefficient:100}]})
  assert.equal(r.code,200);assert.equal(r.data.lines[0].serialNo,'SN-XYZ');assert.equal(r.data.lines[0].faultSymptom,code.faultSymptom);assert.equal(r.data.projectName,'序列号报价');assert.equal(r.data.workOrderNo,'QY-B-20261118-01-C-1')
  assert.equal(Mock.issueQuote(r.data.quoteNo).code,200);assert.ok(Mock.getQuote(r.data.quoteNo).data.appendixSnapshot.inspectionTemplate.title)
 })
 check('项目与电话校验失败不改变数据',()=>{
- const before=stored();assert.notEqual(Mock.saveQuote({opportunityId:9204,quoteType:'MAINT',customerName:'测试客户',projectName:'',lines:[line]}).code,200);assert.equal(stored(),before)
- assert.notEqual(Mock.saveQuote({opportunityId:9204,quoteType:'MAINT',customerName:'测试客户',projectName:'电话测试',contactPhone:'abc',lines:[line]}).code,200);assert.equal(stored(),before)
+ const before=stored();assert.notEqual(Mock.saveQuote({opportunityId:9202,quoteType:'MAINT',customerName:'测试客户',projectName:'',lines:[line]}).code,200);assert.equal(stored(),before)
+ assert.notEqual(Mock.saveQuote({opportunityId:9202,quoteType:'MAINT',customerName:'测试客户',projectName:'电话测试',contactPhone:'abc',lines:[line]}).code,200);assert.equal(stored(),before)
 })
 check('列表按客户项目日期筛选，统计不随筛选变化',()=>{
  const all=Mock.listQuotes({pageSize:1000}),r=Mock.listQuotes({keyword:'序列号报价'});assert.equal(r.total,1);assert.equal(r.rows[0].projectName,'序列号报价');assert.deepEqual(r.stats,all.stats)

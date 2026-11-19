@@ -2,7 +2,7 @@
   <div class="quote-preview">
     <el-card v-if="loadError"><el-empty :description="loadError.msg"><el-button @click="goList">返回报价单列表</el-button></el-empty></el-card>
     <template v-else-if="q">
-      <div class="page-head no-print"><div><h2>报价单预览 · {{ q.quoteNo }} · v{{ q.revisionNo }}</h2></div><div class="preview-actions"><el-button @click="goList">返回列表</el-button><el-button v-if="editable" @click="goDoc">编辑</el-button><el-button v-if="editable && can('quote.issue')" type="primary" @click="issue">发出报价</el-button><el-button type="primary" :icon="Printer" @click="doPrint">打印 / 导出 PDF</el-button><el-button v-if="versions.length>1" @click="openCompare">版本对比</el-button><div class="version-picker"><span>版本</span><el-select :model-value="q.revisionRef" aria-label="选择报价版本" popper-class="quote-version-dropdown" @change="openVersion"><el-option v-for="version in versions" :key="version.revisionId" :value="version.revisionRef" :label="`v${version.revisionNo} · ${enums.statuses?.find(s=>s.value===version.status)?.label || version.status}`"/></el-select></div></div></div>
+      <div class="page-head no-print"><div><h2>报价单预览 · {{ q.quoteNo }} · v{{ q.revisionNo }}</h2></div><div class="preview-actions"><el-button @click="goList">返回列表</el-button><el-button v-if="editable" @click="goDoc">编辑</el-button><el-button v-if="q.status==='DRAFT' && !q.isHistorical && can('quote.issue')" type="primary" @click="issue">发出报价</el-button><el-button v-if="canRestore" @click="reviseFromHistory">从历史版创建新修订</el-button><el-button v-if="canReprice" @click="reviseFromHistory">按最新配置生成修订</el-button><el-button type="primary" :icon="Printer" @click="doPrint">打印 / 导出 PDF</el-button><el-button v-if="versions.length>1" @click="openCompare">版本对比</el-button><div class="version-picker"><span>版本</span><el-select :model-value="q.revisionRef" aria-label="选择报价版本" popper-class="quote-version-dropdown" @change="openVersion"><el-option v-for="version in versions" :key="version.revisionId" :value="version.revisionRef" :label="`v${version.revisionNo} · ${enums.statuses?.find(s=>s.value===version.status)?.label || version.status}`"/></el-select></div></div></div>
       <el-alert v-if="q.isHistorical" type="warning" :closable="false" class="no-print mb12" :title="`v${q.revisionNo} 历史版本，只读；内容与金额已定格。`"/><div class="preview-toolbar no-print" data-guide="preview-bar">
         <div class="preview-metric metric-status"><span class="metric-label">单据状态</span><QuoteStatusTag :status="q.status" :label="statusLabel"/></div>
         <div class="preview-metric metric-total"><span class="metric-label">含税合计</span><strong>{{ fenToYuanText(q.amountInclTaxFen) }}</strong></div>
@@ -75,7 +75,7 @@ function loadComparison(){const result=Mock.compareQuoteVersions({fromRef:compar
 function openCompare(){comparison.toRef=q.value.revisionRef;comparison.fromRef=(versions.value.find(version=>version.revisionNo<q.value.revisionNo)||versions.value.find(version=>version.revisionRef!==q.value.revisionRef))?.revisionRef||'';comparison.visible=true;loadComparison()}
 const route=useRoute(),router=useRouter(),q=ref(null),loadError=ref(null),enums=ref({}),withAttach=ref(true),basisOpen=ref([])
 const role=Mock.crmMe().data?.role,can=cap=>canCap(role,cap)
-const editable=computed(()=>!q.value?.isHistorical && q.value?.status==='DRAFT' && can('quote.edit'))
+const editable=computed(()=>!q.value?.isHistorical && q.value?.status==='DRAFT' && !q.value?.restoredFromRevision && can('quote.edit'))
 const lines=computed(()=>q.value?.lines||[]),isMaint=computed(()=>q.value?.quoteType==='MAINT')
 const docTitle=computed(()=>isMaint.value?'安芯724维保服务方案报价单':'安芯724维修服务报价单')
 const statusLabel=computed(()=>enums.value.statuses?.find(s=>s.value===q.value?.status)?.label || q.value?.status)
@@ -98,6 +98,33 @@ function openVersion(ref){router.push(`/quote/${ref}/preview`)}
 function cell(line,key){if(key==='taxRateBp')return Number(line.taxRateBp??q.value?.taxRateBp??600)/100+'%';if(['unitPriceFinalFen','lineAmountFen'].includes(key))return fenToYuanText(line[key]).replace(/^¥/,'');if(key==='repairLeadtime')return line[key]?line[key]+' 天':'—';if(key==='modelName')return line.modelName||line.modelCode||'—';return line[key]||'—'}
 function load(){const r=Mock.getQuote(String(route.params.id));if(r.code!==200){loadError.value={code:r.code,msg:r.msg};return}q.value=r.data;versions.value=Mock.listQuoteVersions(q.value.quoteNo).rows||[];loadError.value=null}
 function doPrint(){const r=Mock.addQuoteExportLog(q.value.revisionRef || q.value.quoteNo);if(r.code!==200)return ElMessage.error(r.msg);window.print()}
+const canReprice = computed(() => q.value?.opportunityId && !q.value.isHistorical && can('quote.revise')
+  && (['ISSUED','ACCEPTED','REJECTED','EXPIRED','VOID'].includes(q.value.status)
+    || (q.value.status === 'DRAFT' && q.value.restoredFromRevision)))
+const canRestore = computed(() => {
+  if (!q.value?.isHistorical || !q.value.issuedAt || !can('quote.revise')) return false
+  const current = Mock.getQuote(q.value.quoteNo).data
+  return current?.opportunityId && current.status !== 'CONTRACTED'
+})
+async function reviseFromHistory() {
+  const source = q.value
+  const result = Mock.getQuote(source.quoteNo)
+  if (result.code !== 200) return ElMessage.error(result.msg)
+  const current = result.data
+  try {
+    const {value} = await ElMessageBox.prompt('填写新修订原因', source.isHistorical ? '复用历史报价快照' : '按最新配置生成修订', {
+      inputValidator: value => String(value || '').trim().length >= 2 || '请输入至少两个字',
+    })
+    const r = Mock.createQuoteRevision(current.revisionRef, {
+      rowVersion:current.rowVersion, reason:value,
+      ...(source.isHistorical ? {sourceRevisionRef:source.revisionRef} : {}),
+    })
+    if (r.code !== 200) return ElMessage.error(r.msg)
+    ElMessage.success(r.msg)
+    await router.push('/quote/' + r.data.revisionRef + (source.isHistorical ? '/preview' : ''))
+    load()
+  } catch { /* 取消 */ }
+}
 async function issue(){try{await ElMessageBox.confirm('发出后本版报价金额和附页冻结，确认发出？','发出报价',{type:'warning',confirmButtonText:'确认发出',cancelButtonText:'取消'})}catch{return}const r=Mock.issueQuote(q.value.revisionRef || q.value.quoteNo);if(r.code!==200)return ElMessage.error(r.msg);ElMessage.success(r.msg);load()}
 function goList(){router.push('/quotes')}
 function goDoc(){router.push(`/quote/${q.value?.revisionRef || route.params.id}`)}

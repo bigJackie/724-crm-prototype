@@ -21,7 +21,7 @@ check('工单保存快照、未知工单或客户不一致拒绝且整单不落�
  const r=Mock.saveQuote({...base,workOrderNo:'QY-B-20261118-01-C-1'});assert.equal(r.code,200,r.msg);quote=r.data
  assert.equal(quote.workOrderSnapshot.serialNo,'GPU-2401-0017');assert.equal(quote.workOrderSnapshot.source,'MES_DEMO')
  const before=stored()
- for(const value of [{workOrderNo:'NONE'},{workOrderNo:'QY-B-20261118-01-C-1',customerCode:'XN-E'}]){const result=Mock.saveQuote({...base,...value});assert.notEqual(result.code,200);assert.equal(result.field,'workOrderNo');assert.equal(stored(),before)}
+ for(const value of [{workOrderNo:'NONE'},{workOrderNo:'QY-B-20261118-01-C-1',customerCode:'XN-E'}]){const result=Mock.saveQuote({...quote,...value});assert.notEqual(result.code,200);assert.equal(result.field,'workOrderNo');assert.equal(stored(),before)}
 })
 check('发出后工单快照冻结，修订保留工单链',()=>{
  assert.equal(Mock.issueQuote(quote.quoteNo).code,200)
@@ -34,13 +34,13 @@ check('历史未知工单允许原样保存，维保不保留维修工单',()=>{
  row.workOrderNo='LEGACY-001';delete row.workOrderSnapshot;disk.set(key,JSON.stringify(data));Mock.saveQuotePolicy({defaultCoef:100})
  const current=Mock.getQuote(quote.quoteNo).data
  const result=Mock.saveQuote({...current});assert.equal(result.code,200,result.msg);assert.equal(result.data.workOrderSnapshot.source,'LEGACY')
- const maint=Mock.saveQuote({...base,quoteType:'MAINT',workOrderNo:'NONE',lines:[{lineType:'MAINT_SERVICE',modelCode:'H100',levelCode:'STANDARD',serviceYears:1,quantity:1,coefficient:100}]});assert.equal(maint.code,200);assert.equal(maint.data.workOrderNo,'');assert.equal(maint.data.workOrderSnapshot,null)
+ const maint=Mock.saveQuote({...base,opportunityId:9204,quoteType:'MAINT',workOrderNo:'NONE',lines:[{lineType:'MAINT_SERVICE',modelCode:'H100',levelCode:'STANDARD',serviceYears:1,quantity:1,coefficient:100}]});assert.equal(maint.code,200);assert.equal(maint.data.workOrderNo,'');assert.equal(maint.data.workOrderSnapshot,null)
 })
 check('列表主单总数不重复累计历史修订且删除的待关注统计不再返回',()=>{
  const data=JSON.parse(stored()),expected=data.quotes.length
  disk.set(key,JSON.stringify(data));Mock.saveQuotePolicy({defaultCoef:100})
  const all=Mock.listQuotes({});assert.equal(all.stats.currentTotal,expected);assert.equal(all.stats.total,expected+1)
  assert.equal(all.stats.expiring,undefined);assert.equal(all.stats.overdue,undefined)
- setCurrentUserId(1006);assert.equal(Mock.listQuotes({}).stats.currentTotal,0);setCurrentUserId(1009)
+ setCurrentUserId(1006);assert.equal(Mock.listQuotes({}).stats.currentTotal,1);assert.equal(Mock.listQuotes({}).rows[0].opportunityId,9204);setCurrentUserId(1009)
 })
 console.log(`PASS ${count}/${count}：MES模拟引用、冻结与主单统计`)

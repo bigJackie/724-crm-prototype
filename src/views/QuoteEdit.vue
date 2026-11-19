@@ -7,7 +7,7 @@
       <el-card shadow="never" class="mb16" data-guide="quote-form">
         <template #header><div class="card-head"><b>① 基本信息</b></div></template>
         <el-form ref="formRef" :model="form" :rules="rules" label-position="top" class="quote-basic">
-          <el-form-item label="报价类型" prop="quoteType"><el-radio-group v-model="form.quoteType" :disabled="ro" @change="onTypeChange"><el-radio-button value="MAINT">维保 MAINT</el-radio-button><el-radio-button value="REPAIR">维修 REPAIR</el-radio-button></el-radio-group></el-form-item>
+          <el-form-item label="报价类型" prop="quoteType"><el-radio-group v-model="form.quoteType" :disabled="ro || Boolean(oppOptions.find(opp => opp.oppId === form.opportunityId)?.quoteType)" @change="onTypeChange"><el-radio-button value="MAINT">维保 MAINT</el-radio-button><el-radio-button value="REPAIR">维修 REPAIR</el-radio-button></el-radio-group></el-form-item>
           <el-form-item label="服务主体" prop="companyId" required><el-select v-model="form.companyId" :disabled="ro"><el-option v-for="c in companyOptions" :key="c.id" :label="c.name_cn" :value="c.id"/></el-select></el-form-item>
           <div class="customer-column">
             <el-form-item label="客户名称" prop="customerName" required><el-select :model-value="customerSelection" :disabled="ro" filterable remote allow-create default-first-option clearable :remote-method="searchCustomers" :loading="custLoading" placeholder="搜索客户名称 / 编码，或输入名称" @change="onCustomerSelection"><el-option v-for="c in custOptions" :key="c.customerCode" :label="c.customerName" :value="c.customerCode"/></el-select></el-form-item>
@@ -17,8 +17,8 @@
           <div class="project-column">
             <el-form-item label="项目名称" prop="projectName"><el-input v-model="form.projectName" :disabled="ro" placeholder="项目名称" maxlength="200"/></el-form-item>
             <div class="opportunity-owner-row">
-            <el-form-item label="关联商机" prop="opportunityId"><el-select v-model="form.opportunityId" :disabled="ro || bindingLocked" filterable clearable :placeholder="ro ? '-' : '搜索并关联商机（选填）'" @change="onOpportunityPick"><el-option v-for="opp in oppOptions" :key="opp.oppId" :value="opp.oppId" :label="`${opp.opp_no} · ${opp.opp_name}`"/></el-select></el-form-item>
-              <el-form-item label="销售负责人" prop="salesOwnerId"><el-input v-if="form.opportunityId || ro" :model-value="selectedSalesOwnerName" readonly/><el-select v-else v-model="form.salesOwnerId" filterable clearable placeholder="选择销售负责人"><el-option v-for="person in salesOwners" :key="person.userId" :value="person.userId" :label="person.name"/></el-select></el-form-item>
+            <el-form-item label="关联商机" required prop="opportunityId"><el-select v-model="form.opportunityId" :disabled="ro || bindingLocked" filterable clearable :placeholder="ro ? '-' : '搜索并关联商机'" @change="onOpportunityPick"><el-option v-for="opp in oppOptions" :key="opp.oppId" :value="opp.oppId" :label="`${opp.opp_no} · ${opp.opp_name}`"/></el-select></el-form-item>
+              <el-form-item label="销售负责人"><el-input :model-value="selectedSalesOwnerName" readonly/></el-form-item>
             </div>
             <el-form-item prop="validTo"><template #label><span>有效期</span><small class="validity-default">（默认{{ defaultValidDays() }}天）</small></template><div class="validity"><el-date-picker v-model="form.validFrom" value-format="YYYY-MM-DD" type="date" :disabled="ro" placeholder="开始日期"/><span>至</span><el-date-picker v-model="form.validTo" value-format="YYYY-MM-DD" type="date" :disabled="ro" placeholder="结束日期"/></div></el-form-item>
           </div>
@@ -103,8 +103,8 @@ const form = reactive({
   remark: '',
   lines: [],
 })
-const oppOptions = ref([]),salesOwners=ref([])
-const selectedSalesOwnerName=computed(()=>form.opportunityId?(form.salesOwnerName||'-'):(salesOwners.value.find(person=>person.userId===form.salesOwnerId)?.name||form.salesOwnerName||'-'))
+const oppOptions = ref([])
+const selectedSalesOwnerName=computed(()=>form.salesOwnerName||'-')
 const frozenQuote=ref(null)
 const bindingLocked=computed(()=>!isNew.value && !!frozenQuote.value?.opportunityId)
 const customerSelection=computed(()=>form.customerCode || form.customerName || '')
@@ -154,7 +154,7 @@ const defaultValidDays = () => {
 
 /* ---------- 权限与可编辑性 ---------- */
 const act = computed(() => Mock.quoteActions(isNew.value ? 'DRAFT' : status.value))
-const editable = computed(() => (isNew.value ? can('quote.create') : !form.isHistorical && act.value.canEdit && can('quote.edit')))
+const editable = computed(() => (isNew.value ? can('quote.create') : !form.isHistorical && !frozenQuote.value?.restoredFromRevision && act.value.canEdit && can('quote.edit')))
 const ro = computed(() => !editable.value)
 
 /* 折扣死锁：没有 quote.price、但单子里已有折扣 → 保存/发出必然被后端 403。
@@ -169,11 +169,12 @@ const statusLabel = computed(() => {
   const hit = (enums.value.statuses || []).find((s) => s.value === status.value)
   return hit ? hit.label : status.value
 })
-const readonlyTitle = computed(() =>
-  status.value === 'ISSUED'
-    ? '已发出的报价单不能直接修改，请在列表通过「改价」生成下一修订版。'
-    : `这张报价单当前是「${statusLabel.value}」，不能修改。`
-)
+const readonlyTitle = computed(() => {
+  if (form.isHistorical) return '历史修订只读'
+  if (status.value === 'DRAFT' && frozenQuote.value?.restoredFromRevision) return '历史快照草稿可在预览中发出'
+  if (status.value === 'ISSUED') return '已发出的报价单可通过预览或列表生成下一修订版。'
+  return `这张报价单当前是「${statusLabel.value}」，不能修改。`
+})
 
 /* ---------- 税率：bps ⇄ 百分数 ---------- */
 /* 只做单位换算（1% = 100bp），不是业务计算；金额一律走后端 */
@@ -307,6 +308,15 @@ function onCustomerSelection(value){
 }
 async function onOpportunityPick(id){
   if(!id){form.oppNo='';form.salesOwnerId=null;form.salesOwnerName='';return}
+  const entry = oppOptions.value.find(item => Number(item.oppId) === Number(id))
+  if (isNew.value && entry?.existingQuoteRef) {
+    form.opportunityId = oppOptions.value.find(item => item.opp_no === form.oppNo)?.oppId ?? null
+    const current = Mock.getQuote(entry.existingQuoteRef).data
+    const suffix = current?.status === 'DRAFT' && !current.restoredFromRevision ? '' : '/preview'
+    await router.replace('/quote/' + entry.existingQuoteRef + suffix)
+    return
+  }
+  if (entry?.quoteType && form.quoteType !== entry.quoteType) applyType(entry.quoteType)
   const r=Mock.getOpportunityQuotePrefill(Number(id))
   if(r.code!==200){
     // 助理代录保留最小目录例外，不借绑定读取越界商机详情。
@@ -319,9 +329,13 @@ async function onOpportunityPick(id){
   form.projectName=p.projectName;form.customerCode=p.customerCode;form.customerName=p.customerName
   form.contactName=p.contactName;form.contactPhone=p.contactPhone
   if(p.customerCode){const customer={customerCode:p.customerCode,customerName:p.customerName,contactName:p.contactName,contactPhone:p.contactPhone};custCache.set(p.customerCode,customer);if(!custOptions.value.some(c=>c.customerCode===p.customerCode))custOptions.value.push(customer)}
-  if(!form.lines.length)addLine()
-  const line=form.lines[0]
-  if(form.lines.length===1&&!line.modelCode){line.modelCode=p.modelCode||'';if(p.quantity!=null)line.quantity=p.quantity;if(p.taxRateBp!=null)line.taxPercent=p.taxRateBp/100}
+  if (!form.lines.length || (form.lines.length === 1 && !form.lines[0].modelCode)) {
+    form.lines = (p.products || []).map(item => ({
+      ...newLine(), modelCode:item.model, quantity:item.quantity,
+      taxPercent:p.taxRateBp == null ? 6 : p.taxRateBp/100,
+    }))
+    if (!form.lines.length) addLine()
+  }
 }
 function toggleMore(row){row.expanded=!row.expanded}
 
@@ -396,7 +410,7 @@ function schedulePrice() {
 }
 
 function runPrice() {
-  if(status.value!=='DRAFT' && frozenQuote.value){
+  if(frozenQuote.value && (status.value!=='DRAFT' || form.isHistorical || frozenQuote.value.restoredFromRevision)){
     const snapshot=frozenQuote.value;pricedMap.value=Object.fromEntries(form.lines.map((row,index)=>[row.uid,snapshot.lines[index]||{}]));summary.value={...snapshot};priceError.value='';stale.value=false;return
   }
   const sent = form.lines.filter(isRowReady)
@@ -565,6 +579,11 @@ function loadQuote(quoteNo) {
 }
 
 function showQuoteMutationError(result) {
+  if (result.existingQuoteRef) {
+    ElMessage.info(result.msg)
+    oppOptions.value = Mock.listQuoteOpportunities().rows || []
+    return
+  }
   if (result.bizCode === 'Q-4002' || result.bizCode === 'Q-4003') {
     form.customerCode = ''
     custOptions.value = []
@@ -628,12 +647,11 @@ function fillForm(q) {
 }
 
 /** 新建态：从商机进来时带出商机号与客户，其余留空 */
-function applyQueryPrefill() {
+async function applyQueryPrefill() {
   const type=String(route.query.type || route.query.quoteType || '')
   if(enums.value.quoteTypes.some(t=>t.value===type))applyType(type)
   const oppId = route.query.opportunityId
   if (!oppId) {
-    /* 没有商机也能建单（客户可能还没建档、也没有商机），不是错误 */
     if (route.query.customerName) form.customerName = String(route.query.customerName)
     if (route.query.customerCode) {
       form.customerCode = String(route.query.customerCode)
@@ -644,7 +662,7 @@ function applyQueryPrefill() {
   const prefill=Mock.getOpportunityQuotePrefill(Number(oppId))
   if(!type&&prefill.code===200&&prefill.data.quoteType)applyType(prefill.data.quoteType)
   form.opportunityId=Number(oppId)
-  onOpportunityPick(Number(oppId))
+  await onOpportunityPick(Number(oppId))
 }
 
 /* ---------- 保存 / 发出 / 删除 ---------- */
@@ -662,7 +680,7 @@ function buildPayload() {
   const payload = {
     quoteType: form.quoteType,
     companyId: form.companyId,
-    taxRateBp: form.taxRateBp, salesOwnerId:form.salesOwnerId||null,
+    taxRateBp: form.taxRateBp,
     validFrom: form.validFrom,
     validTo: form.validTo,
     projectName: form.projectName, workOrderNo: form.workOrderNo,
@@ -797,15 +815,15 @@ function goBack() {
 
 onMounted(async () => {
   loadEnums()
-  salesOwners.value=(Mock.listQuoteSalesOwners().rows||[])
   oppOptions.value = (can('quote.create')||can('quote.edit')) ? (Mock.listQuoteOpportunities().rows || []) : []
   if (isNew.value) {
     form.validFrom = todayStr()
     form.validTo = defaultValidDays() ? addDays(form.validFrom, defaultValidDays()) : ''
-    applyQueryPrefill()
+    await applyQueryPrefill()
+    if (!isNew.value) return
     if (route.query.copyFrom) {
       const source=Mock.getQuote(String(route.query.copyFrom));
-      if(source.code===200){fillForm(source.data);form.quoteNo='';form.revisionRef='';form.revisionNo=1;form.isHistorical=false;status.value='DRAFT';rowVersion.value=null;form.validFrom=todayStr();form.validTo=addDays(form.validFrom,defaultValidDays());}
+      if(source.code===200){fillForm(source.data);form.quoteNo='';form.revisionRef='';form.revisionNo=1;form.isHistorical=false;form.opportunityId=null;form.oppNo='';form.salesOwnerId=null;form.salesOwnerName='';status.value='DRAFT';rowVersion.value=null;form.validFrom=todayStr();form.validTo=addDays(form.validFrom,defaultValidDays());}
       else loadError.value={code:source.code,msg:source.msg}
     }
     if(!form.lines.length)addLine()
