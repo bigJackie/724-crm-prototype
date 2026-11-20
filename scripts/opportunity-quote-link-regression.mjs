@@ -293,4 +293,73 @@ check('批量选工单只使用相应型号的待填份额，保留已填代码�
  assert.equal(allocateRepairWorkOrders(lines,[{modelCode:'B300',workOrderNo:'未关联的工单'}],bind),null)
  assert.equal(allocateRepairWorkOrders(lines,[{modelCode:'H100',workOrderNo:'已关联工单'}],bind),null)
 })
+check('维修可先无工单发出，签约后批量补录并按签约数量完成验收',()=>{
+ as(1009)
+ let current=save({...base,opp_name:'交付补录工单',business_owner_id:1007,products:[{model:'H100',quantity:1},{model:'B300',quantity:1}]})
+ const get=()=>ok(Mock.getOpportunityRepairFulfillment(current.oppId))
+ assert.equal(get().canManage,false)
+ const issued=ok(Mock.issueEditedQuote({opportunityId:current.oppId,quoteType:'REPAIR',quoteOwnerId:1007,lines:[
+   line(1,{repairCode:'AXNV-H-SXMS-0001'}),
+   line(1,{modelCode:'B300',repairCode:'AXNV-B-SXMS-0001'}),
+ ]}))
+ assert.ok(issued.lines.every(item=>!item.workOrderNo))
+ ok(Mock.acceptQuote(issued.revisionRef))
+ current=detail(current.oppId)
+ current=ok(Mock.saveOpportunitySigning(current.oppId,{rowVersion:current.rowVersion,quote_ref:issued.revisionRef,sign_date:todayStr()})).opp
+ current=ok(Mock.saveOpportunityProjectStage(current.oppId,{rowVersion:current.rowVersion,project_stage:'DELIVERY'})).opp
+ current=ok(Mock.saveOpportunityFinance(current.oppId,{rowVersion:current.rowVersion,received_amount:current.actualAmount})).opp
+ const completion={project_stage:'ACCEPTED',completed_date:todayStr(),completion_evidence:'验收单 QA-001'}
+ const write=payload=>Mock.saveOpportunityRepairWorkOrders(current.oppId,{rowVersion:current.rowVersion,...payload})
+ const complete=()=>Mock.saveOpportunityProjectStage(current.oppId,{rowVersion:current.rowVersion,...completion})
+ const before=storage()
+ assert.equal(complete().field,'repair_exception_reason')
+ assert.equal(storage(),before)
+ const quoteBefore=ok(Mock.getQuote(issued.revisionRef))
+ as(1006)
+ assert.equal(Mock.getOpportunityRepairFulfillment(current.oppId).code,403)
+ assert.equal(write({workOrderNos:['QY-B-20261118-01-C-1']}).code,403)
+ assert.equal(storage(),before)
+ as(1007)
+ assert.equal(get().canManage,true)
+ const options=Mock.listOpportunityRepairWorkOrderOptions(current.oppId)
+ assert.equal(options.code,200)
+ assert.deepEqual(options.rows.map(item=>item.workOrderNo),['QY-B-20261118-01-C-1','HS-M-20261117-01-A-1'])
+ assert.equal(write({workOrderNos:['QY-B-20261118-01-C-1','YK-A-20261117-01-C-1']}).code,500)
+ assert.equal(write({workOrderNos:['HS-M-20261117-01-A-1','HS-M-20261117-01-A-1']}).code,500)
+ assert.equal(write({workOrderNos:['DEMO-XN-A-H200-01']}).code,500)
+ assert.equal(storage(),before)
+ current=ok(write({workOrderNos:options.rows.map(item=>item.workOrderNo)})).opp
+ assert.ok(get().coverage.every(item=>item.linked===1 && item.missing===0))
+ current=ok(write({removeWorkOrderNo:options.rows[0].workOrderNo})).opp
+ assert.equal(get().coverage.find(item=>item.model==='H100').missing,1)
+ current=ok(write({workOrderNos:[options.rows[0].workOrderNo]})).opp
+ as(1009)
+ assert.equal(ok(complete()).opp.successRate,100)
+ assert.equal(get().canManage,false)
+ assert.equal(get().exception,null)
+ assert.deepEqual(ok(Mock.getQuote(issued.revisionRef)),quoteBefore)
+ assert.ok(detail(current.oppId).pipeline_logs.some(item=>item.action==='REPAIR_ORDERS'))
+})
+check('签约工单只读继承，缺口例外须有原因与凭据且仅记录实际未覆盖数量',()=>{
+ as(1009)
+ let current=detail(opp.oppId)
+ const fulfillment=()=>ok(Mock.getOpportunityRepairFulfillment(current.oppId))
+ assert.deepEqual(fulfillment().coverage,[{model:'H100',quantity:6,linked:1,missing:5}])
+ assert.equal(fulfillment().orders[0].source,'QUOTE')
+ const reject=Mock.saveOpportunityRepairWorkOrders(current.oppId,{rowVersion:current.rowVersion,removeWorkOrderNo:fulfillment().orders[0].workOrderNo})
+ assert.equal(reject.code,500)
+ current=ok(Mock.saveOpportunityProjectStage(current.oppId,{rowVersion:current.rowVersion,project_stage:'DELIVERY'})).opp
+ current=ok(Mock.saveOpportunityFinance(current.oppId,{rowVersion:current.rowVersion,received_amount:current.actualAmount})).opp
+ const input={rowVersion:current.rowVersion,project_stage:'ACCEPTED',completed_date:todayStr(),completion_evidence:'项目验收单',repair_exception_reason:'现场维修未建 MES 工单'}
+ const before=storage()
+ assert.equal(Mock.saveOpportunityProjectStage(current.oppId,input).field,'repair_exception_evidence')
+ assert.equal(storage(),before)
+ assert.equal(ok(Mock.saveOpportunityProjectStage(current.oppId,{...input,repair_exception_evidence:'验收清单 QA-002'})).opp.successRate,100)
+ assert.deepEqual(fulfillment().exception.uncovered,[{model:'H100',quantity:5}])
+ assert.equal(fulfillment().exception.evidence,'验收清单 QA-002')
+ assert.equal(Mock.saveOpportunityRepairWorkOrders(current.oppId,{rowVersion:detail(current.oppId).rowVersion,workOrderNos:['QY-B-20261118-01-C-1']}).code,500)
+ const maint=save({...base,opp_name:'维保不启用工单',project_type:'维保'})
+ assert.equal(Mock.getOpportunityRepairFulfillment(maint.oppId).code,500)
+ assert.equal(Mock.saveOpportunityRepairWorkOrders(maint.oppId,{rowVersion:maint.rowVersion,workOrderNos:['QY-B-20261118-01-C-1']}).code,500)
+})
 console.log(`PASS ${count}/${count}`)

@@ -148,6 +148,7 @@ export const CAP_ROLES = {
   'opportunity.create': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'],
   'opportunity.edit': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'],
   'opportunity.finance': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'BIZ_MANAGER'],
+  'opportunity.repairOrders': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'BIZ_MANAGER', 'ASSISTANT'],
   'opportunity.complete': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'],
   'opportunity.stage': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],
   'opportunity.win': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],

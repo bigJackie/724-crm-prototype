@@ -6,6 +6,7 @@ import {canCap} from '../permissions.js'
 import {opportunityInScope,getOpportunity,winOpportunity,loseOpportunity,listCustomers,getCustomer} from './api.js'
 import {OPPORTUNITY_SIGNING, opportunityMainQuote, nextOpportunityId} from './opportunity-transaction.js'
 import { getMesCustomer } from './mes-customer.js'
+import { getMesWorkOrder, listMesWorkOrders, sameWorkOrderCustomer } from './mes-work-order.js'
 import { todayStr } from '../date.js'
 import { modelTotals, quoteOpportunityBasis } from '../lib/quote/opportunity-basis.js'
 import { monthlyBuckets, reportMonth } from '../lib/monthly-report.js'
@@ -17,6 +18,125 @@ const amountValid=n=>['number','string'].includes(typeof n)&&String(n).trim()!==
 function target(id,cap,version){const me=operatorNow();if(!canCap(me.role,cap))return {error:denied(cap)};const row=opportunities.find(o=>o.oppId===Number(id)&&!o.deleted);if(!row)return {error:bad('商机不存在')};if(!opportunityInScope(row,me))return {error:{code:403,msg:'该商机不在你的数据范围内，如需操作请联系管理员'}};if(Number(version)!==Number(row.rowVersion||1))return {error:bad('商机已被修改，请刷新后重试','rowVersion')};return {row,me}}
 function audit(row,action,before,me){row.rowVersion=Number(row.rowVersion??1)+1;row.updateTime=now();row.update_by=me.userId;row.pipeline_logs=[...(row.pipeline_logs||[]),{id:nextId(),action,at:now(),actorId:me.userId,actorName:me.name,before,after:clone({...row,pipeline_logs:undefined})}]}
 function result(row){return getOpportunity(row.oppId)}
+const serialKey = order => String(order.serialNo || '').trim().toUpperCase()
+
+function signedRepairQuote(row) {
+  if (!row.signed_quote_ref) return null
+  const [quoteNo, revision] = row.signed_quote_ref.split('~v')
+  const main = opportunityMainQuote(quotes,row)
+  if (main?.quoteNo!==quoteNo || main.quoteType!=='REPAIR') return null
+  if (Number(main.revisionNo || 1)===Number(revision || 1)) return main
+  return main.revisionHistory?.find(item=>Number(item.revisionNo || 1)===Number(revision)) || null
+}
+
+function repairFulfillment(row) {
+  const quote = signedRepairQuote(row)
+  const quoteLines = quote?.lines || []
+  const scope = row.signed_products?.length ? row.signed_products
+    : quoteLines.map(line=>({model:line.modelCode, quantity:line.quantity}))
+  const required = modelTotals(scope.filter(item=>item.quantity>0))
+  const orders = [
+    ...quoteLines.filter(line=>line.workOrderNo).map(line=>({
+      workOrderNo:line.workOrderNo, modelCode:line.modelCode, serialNo:line.serialNo || '', source:'QUOTE',
+    })),
+    ...(row.repair_work_orders || []).map(order=>({...order,source:'FULFILLMENT'})),
+  ]
+  const seenOrders = new Set()
+  const seenSerials = new Set()
+  const tracked = new Map()
+  for (const order of orders) {
+    const serial = serialKey(order)
+    if (seenOrders.has(order.workOrderNo)) continue
+    seenOrders.add(order.workOrderNo)
+    if (serial && seenSerials.has(serial)) continue
+    if (serial) seenSerials.add(serial)
+    tracked.set(order.modelCode,(tracked.get(order.modelCode) || 0)+1)
+  }
+  const coverage = [...required].map(([model,quantity])=>{
+    const linked = tracked.get(model) || 0
+    return {model, quantity, linked, missing:Math.max(0,quantity-linked)}
+  })
+  const canManage = row.status==='WIN' && ['NEGOTIATION','DELIVERY'].includes(projectStage(row))
+    && coverage.length>0 && canCap(operatorNow().role,'opportunity.repairOrders')
+  return {orders,coverage,canManage,exception:clone(row.repair_fulfillment_exception || null)}
+}
+
+function readRepairOpportunity(id) {
+  const row = opportunities.find(item=>Number(item.oppId)===Number(id) && !item.deleted)
+  if (!row) return {error:bad('商机不存在')}
+  if (!opportunityInScope(row,operatorNow())) return {error:{code:403,msg:'该商机不在你的数据范围内，如需查看请联系管理员'}}
+  if (row.project_type!=='维修') return {error:bad('只有维修商机有维修工单')}
+  return {row}
+}
+
+export function getOpportunityRepairFulfillment(id) {
+  const {row,error} = readRepairOpportunity(id)
+  return error || {code:200,data:repairFulfillment(row)}
+}
+
+function repairCustomer(row) {
+  const quote = signedRepairQuote(row)
+  return {code:quote?.customerCode || row.customer_code, name:quote?.customerName || row.customer_name}
+}
+
+export function listOpportunityRepairWorkOrderOptions(id) {
+  const {row,error} = readRepairOpportunity(id)
+  if (error) return error
+  const state = repairFulfillment(row)
+  if (!canCap(operatorNow().role,'opportunity.repairOrders')) return denied('opportunity.repairOrders')
+  if (!state.canManage) return bad('当前阶段不能关联维修工单')
+  const customer = repairCustomer(row)
+  const result = listMesWorkOrders({customerCode:customer.code,pageSize:Number.MAX_SAFE_INTEGER})
+  if (result.code!==200) return result
+  const models = new Set(state.coverage.filter(item=>item.missing>0).map(item=>item.model))
+  const linked = new Set(state.orders.map(item=>item.workOrderNo))
+  const serials = new Set(state.orders.map(serialKey).filter(Boolean))
+  return {code:200,rows:result.rows.filter(order=>models.has(order.modelCode) && !linked.has(order.workOrderNo)
+    && !serials.has(serialKey(order))
+    && sameWorkOrderCustomer(order,customer.code,customer.name))}
+}
+
+export function saveOpportunityRepairWorkOrders(id,payload={}) {
+  const checked = target(id,'opportunity.repairOrders',payload.rowVersion)
+  if (checked.error) return checked.error
+  const {row,me} = checked
+  if (row.project_type!=='维修') return bad('只有维修商机可关联维修工单')
+  const state = repairFulfillment(row)
+  if (!state.canManage) return bad('当前阶段不能修改维修工单')
+  let next = [...(row.repair_work_orders || [])]
+  if (payload.removeWorkOrderNo) {
+    const workOrderNo = String(payload.removeWorkOrderNo).trim().toUpperCase()
+    if (!next.some(order=>order.workOrderNo===workOrderNo)) return bad('只能解除在商机补录的工单')
+    next = next.filter(order=>order.workOrderNo!==workOrderNo)
+  } else {
+    if (!Array.isArray(payload.workOrderNos) || !payload.workOrderNos.length) return bad('请选择维修工单')
+    const customer = repairCustomer(row)
+    const remaining = new Map(state.coverage.map(item=>[item.model,item.missing]))
+    const linked = new Set(state.orders.map(item=>item.workOrderNo))
+    const serials = new Set(state.orders.map(serialKey).filter(Boolean))
+    for (const raw of payload.workOrderNos) {
+      const workOrderNo = String(raw || '').trim().toUpperCase()
+      if (linked.has(workOrderNo)) return bad(`工单 ${workOrderNo} 已关联`)
+      const found = getMesWorkOrder(workOrderNo)
+      if (found.code!==200) return found
+      const order = found.data
+      if (!sameWorkOrderCustomer(order,customer.code,customer.name)) return bad(`工单 ${workOrderNo} 与签约客户不一致`)
+      if (!(remaining.get(order.modelCode)>0)) return bad(`${order.modelCode} 的工单数量超出签约范围`)
+      const serialNo = String(order.serialNo || '').trim()
+      const serial = serialKey(order)
+      if (serial && serials.has(serial)) return bad(`序列号 ${serialNo} 已关联`)
+      remaining.set(order.modelCode,remaining.get(order.modelCode)-1)
+      linked.add(workOrderNo)
+      if (serial) serials.add(serial)
+      next.push({workOrderNo,modelCode:order.modelCode,serialNo})
+    }
+  }
+  const before = clone({...row,pipeline_logs:undefined})
+  row.repair_work_orders = next
+  audit(row,'REPAIR_ORDERS',before,me)
+  return result(row)
+}
+
 export function opportunityServiceCompany(id) {
  return QUOTE_COMPANIES.list.find(company => company.id === id)
 }
@@ -134,8 +254,21 @@ export function saveOpportunityProjectStage(id, payload = {}) {
  if (!evidence) return bad('请填写项目结束依据','completion_evidence')
  const amounts = pipelineView(row)
  if (amounts.receivedAmount == null || amounts.unreceivedAmount !== 0) return bad('请先确认全部款项已收齐')
+ let repairException = null
+ if (row.project_type==='维修') {
+   const uncovered = repairFulfillment(row).coverage.filter(item=>item.missing>0)
+     .map(item=>({model:item.model,quantity:item.missing}))
+   if (uncovered.length) {
+     const reason = String(payload.repair_exception_reason || '').trim()
+     const detail = String(payload.repair_exception_evidence || '').trim()
+     if (!reason || reason.length>500) return bad('工单未补齐，请关联工单或填写未关联原因（最多 500 字）','repair_exception_reason')
+     if (!detail || detail.length>500) return bad('请填写未关联设备的验收凭据（最多 500 字）','repair_exception_evidence')
+     repairException = {reason,evidence:detail,uncovered}
+   }
+ }
  const before = clone({...row, pipeline_logs:undefined})
  Object.assign(row, {project_stage:'ACCEPTED', completed_date:payload.completed_date, completion_evidence:evidence})
+ if (repairException) row.repair_fulfillment_exception = repairException
  audit(row, 'STAGE', before, me)
  return result(row)
 }

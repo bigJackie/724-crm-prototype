@@ -674,7 +674,7 @@ const QUOTE_FLOW = {
     {target:'quote-summary',placement:'top',title:'预览、保存或发出',desc:'点「预览报价单」核对当前试算。客户版合并计价条件相同的维修项，内部可查逐台工单。返回编辑后可保存草稿或正式发出，发出后本版金额和附页冻结。'},
     {route:{path:'/quotes'},target:'quote-table',placement:'bottom',title:'记录反馈与改价修订',desc:'发出后登记客户反馈。改价按最新配置生成下一修订，也可在历史版本预览中复用原快照，生成新修订后重新发出。'},
     {route:{path:'/opportunity/9201'},target:'oppd-actions',placement:'bottom',title:'登记签约',desc:'下拉展示本商机报价单的修订、状态和金额。只有当前已被客户接受的报价可选；选中后自动带出实际签约金额，签约保存准确的修订引用。'},
-    {route:{path:'/opportunity/9203'},target:'oppd-actions',placement:'bottom',title:'签约后跟踪交付、验收与款票',desc:'签约后手动推进交付。项目结束且收齐款后，补录实际结束日期和依据，即可确认验收完成。累计开票单独登记。'},
+    {route:{path:'/opportunity/9203'},target:'oppd-actions',placement:'bottom',title:'签约后跟踪交付、验收与款票',desc:'签约后手动推进交付。维修商机在详情的「维修工单」区按签约型号和数量批量补关联；工单有缺口时，验收须填写未关联原因和凭据。验收仍须记录实际结束日期和项目结束依据，并确认回款结清。'},
     {route:{path:'/salesReport',query:{tab:'opportunity'}},target:'opp-analysis',placement:'top',title:'六个维度核对商机看板',desc:'按维度查看数量和金额，或切到「月度趋势」查看实际签约金额。'},
     {route:{path:'/salesReport',query:{tab:'quote'}},target:'quote-analysis',placement:'top',title:'查看报价分析',desc:'查看各维度的主单数量和金额，或切到「月度趋势」查看新增主单和首次发出主单。'},
     {route:{path:'/quoteConfig',query:{tab:'rate'}},target:'tabbtn-rate',placement:'bottom',title:'维护价格与费率',desc:'整机市场价按版本生效，未来价格不提前命中；费率修改后统一保存。配置变化不会回写已发报价。导入向导目前只演示流程，不解析真实文件。'},
