@@ -10,9 +10,13 @@ function check(name,fn){fn();count++;console.log('PASS '+name)}
 const line={lineType:'REPAIR_ITEM',modelCode:'H100',repairCode:Mock.quoteEnums().data.repairCodes[0].repairCode,quantity:1,coefficient:100}
 const base={opportunityId:9201,quoteType:'REPAIR',customerName:'工单模拟回归',projectName:'MES测试',lines:[line]}
 check('固定MES目录支持模糊查询、客户过滤和分页且查询不写数据',()=>{
- const before=stored(),all=Mock.listMesWorkOrders({pageSize:100});assert.equal(all.total,5)
+ const before=stored(),all=Mock.listMesWorkOrders({pageSize:100});assert.equal(all.total,24)
  for(const keyword of ['QY-B-20261118','智算中心一期','连接问题','gpu-2401','h100'])assert.ok(Mock.listMesWorkOrders({keyword}).rows.some(r=>r.workOrderNo==='QY-B-20261118-01-C-1'))
- assert.equal(Mock.listMesWorkOrders({customerCode:'XN-A'}).total,2)
+ assert.equal(Mock.listMesWorkOrders({customerCode:'XN-A'}).total,4)
+ for(const customerCode of ['XN-A','XN-B','XN-C','XN-D','XN-E','XN-F'])for(const modelCode of ['H100','H200','B200','B300']){
+   const matches=Mock.listMesWorkOrders({customerCode,modelCode}).rows
+   assert.ok(matches.some(order=>order.customerCode===customerCode&&order.modelCode===modelCode&&order.serialNo&&order.repairCode))
+ }
  assert.equal(Mock.listMesWorkOrders({pageSize:1,pageNum:2}).rows.length,1)
  assert.equal(Mock.getMesWorkOrder('qy-b-20261118-01-c-1').data.source,'MES_DEMO');assert.equal(stored(),before)
 })

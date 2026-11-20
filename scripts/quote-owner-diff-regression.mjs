@@ -45,7 +45,7 @@ check('对比含单价、数量、税率、金额、负责人及附页，查询�
  assert.equal(Mock.saveQuoteAppendix({inspectionTemplate:schema,inspectionStandard:schema.items}).code,200)
  const before=stored(),result=Mock.compareQuoteVersions({fromRef:v1.revisionRef,toRef:v2.revisionRef});assert.equal(result.code,200,result.msg)
  const changes=result.data.changes
- for(const item of ['含税单价','数量','税率','含税合计','销售负责人','验机标准'])assert.ok(changes.some(row=>row.item===item),item)
+ for(const item of ['含税单价','数量','税率','含税合计','报价负责人','验机标准'])assert.ok(changes.some(row=>row.item===item),item)
  assert.ok(changes.find(row=>row.item==='税率').before.includes('6%'));assert.ok(changes.find(row=>row.item==='税率').after.includes('13%'));assert.equal(stored(),before)
  assert.equal(Mock.issueQuote(v2.revisionRef).code,200)
  const frozenDiff=Mock.compareQuoteVersions({fromRef:v1.revisionRef,toRef:v2.revisionRef}).data

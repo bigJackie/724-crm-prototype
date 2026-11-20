@@ -119,21 +119,21 @@ export const CAP_ROLES = {
      只给 view，不给任何写能力。 */
   'quote.view': QUOTE_VIEW_ROLES,
   'quote.report': QUOTE_REPORT_ROLES,
-  'quote.create': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'],
-  'quote.edit': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'],
-  'quote.revise': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],
-  'quote.issue': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],
+  'quote.create': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT', 'BIZ_MANAGER'],
+  'quote.edit': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT', 'BIZ_MANAGER'],
+  'quote.revise': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'BIZ_MANAGER'],
+  'quote.issue': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'BIZ_MANAGER'],
   'quote.delete': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],
   /* 客户反馈三件事（接受 / 拒绝 / 转合同）一起给：都是「把客户答复落到单子上」，
      拆成三个键只会让页面各判一次、迟早判漏。转合同在状态机上只有 ACCEPTED 能进。 */
-  'quote.accept': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],
-  'quote.reject': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],
+  'quote.accept': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'BIZ_MANAGER'],
+  'quote.reject': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'BIZ_MANAGER'],
   'quote.contract': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],
   /* 作废凭证：只给负责人级（销售自己单据能删草稿，但已发出的单不许自己作废） */
   'quote.void': ['SUPER_ADMIN', 'SALES_DIRECTOR'],
   /* 改折扣（coefficient ≠ 100）：助理能建单录明细，但只能按原价——
      否则他能造一张低价单让销售发出，钱从折扣口子漏出去。 */
-  'quote.price': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],
+  'quote.price': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'BIZ_MANAGER'],
   /* 维护报价配置（费率矩阵 / 维修报价代码）。按本文件顶部 MODULE_ROLES.quoteConfig 的口径：
      销售要能**看**当前费率（报价前确认），**改**只给负责人与超管 —— 改一格费率会改变后续
      所有报价的金额，这是定价权，不该与录单权同级。 */
@@ -144,6 +144,7 @@ export const CAP_ROLES = {
      商务（BIZ_MANAGER）能读商机（看合同口径的上游），但**不能推进阶段/赢单/丢单** ——
      商务管合同与回款，销售阶段是销售的事实，让商务替他推进等于把过程与结果混成一个人。
      助理可代录报价，且可确认本人创建项目的完成情况。 */
+  'opportunity.grantQuote': ['SUPER_ADMIN'],
   'opportunity.create': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'],
   'opportunity.edit': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'],
   'opportunity.finance': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'BIZ_MANAGER'],

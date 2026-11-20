@@ -1,4 +1,5 @@
-import {OPPORTUNITY_SIGNING} from './opportunity-transaction.js'
+import {OPPORTUNITY_SIGNING,opportunityMainQuote,nextOpportunityId} from './opportunity-transaction.js'
+import {quotes} from './quote-data.js'
 /* 业务方法层 —— 线索 / 跟进 / 商机 / 活动 / 字典 / 迁移。
  *
  * 三条硬规则（违反会让数据在不该通过的地方通过）：
@@ -1414,7 +1415,7 @@ export function convertToOpportunity(id, d) {
     const seq = Number(s.slice(prefix.length))
     return Number.isFinite(seq) ? Math.max(n, seq) : n
   }, 0) + 1
-  const oppId = nextId() + 900000
+  const oppId = nextOpportunityId(opportunities)
   const opp = {
     oppId,
     opp_no: 'OPP' + month + String(seqNo).padStart(4, '0'),
@@ -2142,13 +2143,16 @@ export function opportunityInScope(o, me) {
   switch (me.role) {
     case 'SUPER_ADMIN':
     case 'BOSS':
-    case 'BIZ_MANAGER':
       return true
+    case 'BIZ_MANAGER':
+      return Number(o.business_owner_id) === uid || (o.quote_collaborator_ids || []).includes(uid)
+        || Number(opportunityMainQuote(quotes,o)?.quoteOwnerId) === uid
     case 'SALES':
     case 'ASSISTANT':
     case 'ENGINEER':
-      return Number(o.owner_user_id) === uid || (['SALES','ASSISTANT'].includes(me.role)&&Number(o.create_by)===uid)
+      return Number(o.owner_user_id) === uid || (me.role === 'SALES' && (o.quote_collaborator_ids || []).includes(uid)) || (['SALES','ASSISTANT'].includes(me.role)&&Number(o.create_by)===uid)
     case 'SALES_DIRECTOR': {
+      if ((o.quote_collaborator_ids || []).includes(uid)) return true
       // 未分配商机（owner 为空）与线索同口径：待认领的归口给销售负责人
       if (o.owner_user_id === null || o.owner_user_id === undefined || o.owner_user_id === '') return true
       const owner = staffOf(o.owner_user_id)

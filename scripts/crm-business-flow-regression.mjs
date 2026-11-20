@@ -7,7 +7,7 @@ const {filterTabs}=await import('../src/permissions.js')
 let count=0;function check(label,fn){fn();count++;console.log('PASS '+label)}
 const ok=r=>{assert.equal(r.code,200,r.msg);return r.data},stored=()=>JSON.parse(memory.get(`crm-mock:v${Mock.storageVersion}:crm`))
 as(1009);ok(Mock.saveQuotePolicy({defaultCoef:100}))
-const customer=Mock.listCustomers({pageSize:1000}).rows[0],base={opp_name:'数据贯通核验',customer_name:customer.customerName,customer_code:customer.customerCode,project_region:'深圳',project_type:'维保',customer_category:'NEW_LOGO',owner_user_id:1005,project_source:'自主挖掘',expected_month:'2026-12',expected_week:'第二周',tax_rate_bp:1300,expected_amount:200000.01,model:'H100',quantity:3,is_draft:false}
+const customer=Mock.listCustomers({pageSize:1000}).rows[0],base={opp_name:'数据贯通核验',customer_name:customer.customerName,customer_code:customer.customerCode,project_region:'深圳',project_type:'维保',customer_category:'NEW_LOGO',owner_user_id:1005,business_owner_id:1007,project_source:'自主挖掘',expected_month:'2026-12',expected_week:'第二周',tax_rate_bp:1300,expected_amount:200000.01,model:'H100',quantity:3,is_draft:false}
 let opp=ok(Mock.saveOpportunity(base)).opp
 check('单组型号数量独立保存，客户复用稳定编码且分类仍由销售选择',()=>{assert.equal(opp.model,'H100');assert.equal(opp.quantity,3);assert.equal(opp.customerCode,customer.customerCode);assert.equal(opp.customer_category,'NEW_LOGO');assert.deepEqual(opp.products,[{model:'H100',quantity:3}])})
 check('项目类别仅维修维保，其他类别不能绕过接口保存且失败不写入',()=>{assert.deepEqual(Mock.opportunityPipelineEnums().data.types,['维修','维保']);const before=JSON.stringify(stored().opportunities);for(const project_type of ['检测','销售','框架'])assert.notEqual(Mock.saveOpportunity({...base,project_type}).code,200);assert.equal(JSON.stringify(stored().opportunities),before)})

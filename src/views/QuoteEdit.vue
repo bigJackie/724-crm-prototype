@@ -1,58 +1,140 @@
 <template>
   <div class="quote-editor">
+    <div v-show="!draftPreview">
     <el-card v-if="loadError" shadow="never"><el-empty :description="loadError.msg"><el-button @click="goBack">返回报价单列表</el-button></el-empty></el-card>
     <template v-else>
       <div class="page-head"><div><h2>{{ isNew ? '新建报价' : form.quoteNo + ' · v' + form.revisionNo }} <QuoteStatusTag v-if="!isNew" :status="status" :label="statusLabel"/></h2></div><div class="editor-actions"><el-button @click="goBack">返回列表</el-button><el-button v-if="editable" :disabled="!canPersist" :loading="saving" @click="doSaveDraft">保存草稿</el-button><el-button @click="previewDraft">预览报价单</el-button><el-button v-if="!isNew && editable && form.revisionNo===1 && can('quote.delete')" type="danger" plain @click="doDelete">删除</el-button><el-button v-if="editable && can('quote.issue')" type="primary" :disabled="!canPersist" :loading="issuing" @click="doIssue">发出报价</el-button></div></div>
-      <el-alert v-if="!editable" :title="readonlyTitle" type="warning" :closable="false" class="mb12"/>
+      <el-alert v-if="frozenQuote?.requiresOpportunitySetup && !frozenQuote.commercialLocked" title="请先在商机补齐服务主体和税率" type="warning" :closable="false" class="mb12"/>
+      <el-alert v-else-if="!editable"  :title="readonlyTitle" type="warning" :closable="false" class="mb12"/>
       <el-card shadow="never" class="mb16" data-guide="quote-form">
         <template #header><div class="card-head"><b>① 基本信息</b></div></template>
         <el-form ref="formRef" :model="form" :rules="rules" label-position="top" class="quote-basic">
-          <el-form-item label="报价类型" prop="quoteType"><el-radio-group v-model="form.quoteType" :disabled="ro || Boolean(oppOptions.find(opp => opp.oppId === form.opportunityId)?.quoteType)" @change="onTypeChange"><el-radio-button value="MAINT">维保 MAINT</el-radio-button><el-radio-button value="REPAIR">维修 REPAIR</el-radio-button></el-radio-group></el-form-item>
-          <el-form-item label="服务主体" prop="companyId" required><el-select v-model="form.companyId" :disabled="ro"><el-option v-for="c in companyOptions" :key="c.id" :label="c.name_cn" :value="c.id"/></el-select></el-form-item>
-          <div class="customer-column">
-            <el-form-item label="客户名称" prop="customerName" required><el-select :model-value="customerSelection" :disabled="ro" filterable remote allow-create default-first-option clearable :remote-method="searchCustomers" :loading="custLoading" placeholder="搜索客户名称 / 编码，或输入名称" @change="onCustomerSelection"><el-option v-for="c in custOptions" :key="c.customerCode" :label="c.customerName" :value="c.customerCode"/></el-select></el-form-item>
-            <el-form-item label="联系人"><el-input v-model="form.contactName" :disabled="ro" placeholder="联系人"/></el-form-item>
-            <el-form-item label="电话" prop="contactPhone"><el-input v-model="form.contactPhone" :disabled="ro" placeholder="联系电话"/></el-form-item>
+          <el-form-item label="关联商机" required prop="opportunityId">
+            <el-select v-model="form.opportunityId" :disabled="ro || bindingLocked || route.query.origin==='opportunity'" filterable clearable placeholder="搜索商机" @change="onOpportunityPick">
+              <el-option v-for="opp in oppOptions" :key="opp.oppId" :value="opp.oppId" :label="`${opp.opp_no} · ${opp.opp_name}`"/>
+            </el-select>
+          </el-form-item>
+          <el-form-item label="报价类型" prop="quoteType"><el-radio-group v-model="form.quoteType" :disabled="ro || opportunityControlled" @change="onTypeChange"><el-radio-button value="MAINT">维保 MAINT</el-radio-button><el-radio-button value="REPAIR">维修 REPAIR</el-radio-button></el-radio-group></el-form-item>
+          <el-form-item label="报价负责人" prop="quoteOwnerId" :required="managed && !ro">
+            <el-select v-if="opportunityControlled && !ro" v-model="form.quoteOwnerId" :disabled="waitingForOpportunity" filterable placeholder="选择报价负责人">
+              <el-option v-for="person in quoteOwners" :key="person.userId" :value="person.userId" :label="person.name"/>
+            </el-select>
+            <el-input v-else class="quote-locked-input" :model-value="selectedSalesOwnerName" readonly/>
+          </el-form-item>
+          <el-form-item label="服务主体" prop="companyId" required><el-select v-model="form.companyId" :disabled="ro || opportunityControlled"><el-option v-for="c in visibleCompanies" :key="c.id" :label="c.name_cn" :value="c.id"/></el-select></el-form-item>
+          <el-form-item label="客户名称" prop="customerName" required><el-input v-if="opportunityControlled" class="quote-locked-input" :model-value="form.customerName" readonly/><el-select v-else :model-value="customerSelection" :disabled="ro" filterable remote allow-create default-first-option clearable :remote-method="searchCustomers" :loading="custLoading" placeholder="搜索客户名称 / 编码，或输入名称" @change="onCustomerSelection"><el-option v-for="c in custOptions" :key="c.customerCode" :label="c.customerName" :value="c.customerCode"/></el-select></el-form-item>
+          <el-form-item label="项目名称" prop="projectName"><el-input v-model="form.projectName" :class="{'quote-locked-input':ro || opportunityControlled}" :readonly="ro || opportunityControlled" placeholder="项目名称" maxlength="200"/></el-form-item>
+          <div class="quote-contact-row span-two">
+            <el-form-item label="联系人"><el-input v-model="form.contactName" :disabled="ro || waitingForOpportunity" placeholder="联系人"/></el-form-item>
+            <el-form-item label="电话" prop="contactPhone"><el-input v-model="form.contactPhone" :disabled="ro || waitingForOpportunity" placeholder="联系电话"/></el-form-item>
           </div>
-          <div class="project-column">
-            <el-form-item label="项目名称" prop="projectName"><el-input v-model="form.projectName" :disabled="ro" placeholder="项目名称" maxlength="200"/></el-form-item>
-            <div class="opportunity-owner-row">
-            <el-form-item label="关联商机" required prop="opportunityId"><el-select v-model="form.opportunityId" :disabled="ro || bindingLocked" filterable clearable :placeholder="ro ? '-' : '搜索并关联商机'" @change="onOpportunityPick"><el-option v-for="opp in oppOptions" :key="opp.oppId" :value="opp.oppId" :label="`${opp.opp_no} · ${opp.opp_name}`"/></el-select></el-form-item>
-              <el-form-item label="销售负责人"><el-input :model-value="selectedSalesOwnerName" readonly/></el-form-item>
-            </div>
-            <el-form-item prop="validTo"><template #label><span>有效期</span><small class="validity-default">（默认{{ defaultValidDays() }}天）</small></template><div class="validity"><el-date-picker v-model="form.validFrom" value-format="YYYY-MM-DD" type="date" :disabled="ro" placeholder="开始日期"/><span>至</span><el-date-picker v-model="form.validTo" value-format="YYYY-MM-DD" type="date" :disabled="ro" placeholder="结束日期"/></div></el-form-item>
-          </div>
-          <el-form-item v-if="form.quoteType==='REPAIR'" label="服务工单号" prop="workOrderNo"><el-select v-model="form.workOrderNo" :disabled="ro" filterable remote clearable :remote-method="searchWorkOrders" :loading="workOrderLoading" popper-class="quote-work-order-dropdown" placeholder="搜索工单号 / 项目 / 故障" @change="onWorkOrderPick"><el-option v-for="order in workOrderOptions" :key="order.workOrderNo" :label="order.workOrderNo" :value="order.workOrderNo"><div class="work-order-option"><span>{{ order.workOrderNo }} · {{ order.projectName || '历史关联工单' }}</span><small v-if="order.faultSymptom">{{ order.modelCode }} · {{ order.faultSymptom }} · {{ order.status }}</small></div></el-option></el-select></el-form-item>
-          <el-form-item label="报价备注"><el-input v-model="form.remark" :disabled="ro" maxlength="200" placeholder="选填"/></el-form-item>
+          <el-form-item v-if="!opportunityControlled && form.quoteType==='REPAIR'" label="服务工单号" prop="workOrderNo"><el-select v-model="form.workOrderNo" :disabled="ro" filterable remote clearable :remote-method="searchWorkOrders" :loading="workOrderLoading" popper-class="quote-work-order-dropdown" placeholder="搜索工单号 / 项目 / 故障" @change="onWorkOrderPick"><el-option v-for="order in workOrderOptions" :key="order.workOrderNo" :label="order.workOrderNo" :value="order.workOrderNo"><div class="work-order-option"><span>{{ order.workOrderNo }} · {{ order.projectName || '历史关联工单' }}</span><small v-if="order.faultSymptom">{{ order.modelCode }} · {{ order.faultSymptom }} · {{ order.status }}</small></div></el-option></el-select></el-form-item>
+          <el-form-item v-if="opportunityControlled" label="税率"><el-input class="quote-locked-input" :model-value="waitingForOpportunity ? '' : form.taxRateBp / 100 + '%'" readonly/></el-form-item>
+          <el-form-item label="报价备注"><el-input v-model="form.remark" :disabled="ro || waitingForOpportunity" maxlength="200" placeholder="选填"/></el-form-item>
+          <el-form-item class="span-two" prop="validTo"><template #label><span>有效期</span><small class="validity-default">（默认{{ defaultValidDays() }}天）</small></template><div class="validity"><el-date-picker v-model="form.validFrom" value-format="YYYY-MM-DD" type="date" :disabled="ro || waitingForOpportunity" placeholder="开始日期"/><span>至</span><el-date-picker v-model="form.validTo" value-format="YYYY-MM-DD" type="date" :disabled="ro || waitingForOpportunity" placeholder="结束日期"/></div></el-form-item>
         </el-form>
       </el-card>
+      <el-alert v-if="differenceText" :title="differenceText" type="warning" :closable="false" class="mb12"/>
+      <el-button v-if="editable && pendingSync" class="mb12" type="primary" plain @click="syncDraft">同步商机明细</el-button>
       <el-card shadow="never" class="mb16" data-guide="quote-lines">
-        <template #header><div class="card-head"><b>② 明细行 <el-tag size="small" type="info">{{ form.lines.length }} 行</el-tag></b><div class="batch-coef"><span class="muted">整单批量填充系数</span><el-input-number v-model="batchCoef" :min="10" :max="200" :controls="false" :disabled="ro || !can('quote.price')" style="width:80px" aria-label="整单折扣系数（%）"/><span>%</span><el-button size="small" :disabled="ro || !can('quote.price')" @click="applyBatchCoef">应用到所有行</el-button></div></div></template>
+        <template #header>
+          <div class="card-head">
+            <b>② 明细行 <el-tag size="small" type="info">{{ form.lines.length }} 行</el-tag></b>
+            <div class="batch-coef">
+              <span class="muted">整单批量填充系数</span>
+              <el-input-number v-model="batchCoef" :min="10" :max="200" :controls="false" :disabled="ro || !can('quote.price')" style="width:80px" aria-label="整单折扣系数（%）"/>
+              <span>%</span>
+              <el-button size="small" :disabled="ro || !can('quote.price')" @click="applyBatchCoef">应用到所有行</el-button>
+              <el-button v-if="quantityErrors.size" size="small" type="danger" plain @click="clearOverflow">清理超量明细</el-button>
+              <el-button v-if="managed && !ro && form.quoteType==='REPAIR'" size="small" type="primary"
+                :disabled="!batchWorkOrderCapacity.size || quantityErrors.size>0" @click="openBatchWorkOrders">批量关联工单</el-button>
+            </div>
+          </div>
+        </template>
         <el-alert v-if="priceError" :title="priceError" type="error" :closable="false" class="mb12"/>
         <el-alert v-if="discountLocked" title="当前账号无权改折扣，请由销售或负责人处理。" type="warning" :closable="false" class="mb12"/>
-        <div class="quote-lines-scroll"><table class="quote-line-table">
-          <colgroup><col style="width:34px"/><col style="width:14%"/><col style="width:14%"/><col style="width:12%"/><col style="width:64px"/><col style="width:68px"/><col style="width:70px"/><col style="width:20%"/><col style="width:100px"/></colgroup>
-          <thead><tr><th>#</th><th>型号</th><th>{{ form.quoteType==='MAINT'?'档位':'报价代码' }}</th><th>{{ form.quoteType==='MAINT'?'使用年限 / 区间':'序列号' }}</th><th>数量</th><th>系数 %</th><th>税率 %</th><th class="num">最终单价 / 行金额 / 适用</th><th>操作</th></tr></thead>
-          <tbody><template v-for="(row,index) in form.lines" :key="row.uid"><tr :data-row-key="row.uid" :class="{'row--error':row.uid===errorUid}">
-            <td>{{ index+1 }}</td><td><el-select v-model="row.modelCode" size="small" filterable :disabled="ro" placeholder="选型号" @change="changeModel(row)"><el-option v-for="m in enums.models" :key="m.modelCode" :label="m.modelCode" :value="m.modelCode"/></el-select></td>
-            <td v-if="form.quoteType==='MAINT'"><el-select v-model="row.levelCode" size="small" :disabled="ro" @change="changeLevel(row)"><el-option v-for="l in enums.levels" :key="l.code" :label="l.name" :value="l.code"/></el-select></td>
-            <td v-else><el-cascader :model-value="repairPath(row)" :options="repairTree(row)" :show-all-levels="false" size="small" filterable clearable :disabled="ro || !row.modelCode" placeholder="先选型号，再选代码" @change="setRepairPath(row,$event)"/></td>
-            <td v-if="form.quoteType==='MAINT'"><el-input-number v-model="row.serviceYears" size="small" :min="1" :max="maxYears" :controls="false" :disabled="ro" aria-label="使用年限（年）"/><div class="field-hint">{{ bandForYears(row.serviceYears) }}</div></td>
-            <td v-else><el-input v-model="row.serialNo" size="small" :disabled="ro" placeholder="选填"/></td>
-            <td><el-input-number v-model="row.quantity" size="small" :min="1" :max="9999" :precision="0" :controls="false" :disabled="ro" aria-label="数量"/></td>
+        <div class="quote-lines-scroll"><table class="quote-line-table" :class="{'repair-line-table':form.quoteType==='REPAIR'}">
+          <colgroup><col style="width:34px"/><col :style="{width:form.quoteType==='MAINT' ? '10%' : '8%'}"/><col style="width:88px"/>
+            <template v-if="form.quoteType==='MAINT'"><col style="width:13%"/><col style="width:118px"/></template>
+            <template v-else><col style="width:17%"/><col style="width:18%"/><col style="width:13%"/></template>
+            <col style="width:70px"/><col style="width:68px"/><col/><col style="width:104px"/>
+          </colgroup>
+          <thead><tr><th>#</th><th>型号 <span class="required">*</span></th><th>数量 <span class="required">*</span></th>
+            <template v-if="form.quoteType==='MAINT'"><th>档位 <span class="required">*</span></th><th>使用年限 / 区间 <span class="required">*</span></th></template>
+            <template v-else><th>服务工单</th><th>报价代码 <span class="required">*</span></th><th>序列号（SN）</th></template>
+            <th>税率</th><th>系数 %</th><th class="num">最终单价 / 行金额 / 适用</th><th class="line-action-cell">操作</th></tr>
+          </thead>
+          <tbody><template v-for="(row,index) in form.lines" :key="row.uid"><tr :data-row-key="row.uid" :class="{'row--error':row.uid===errorUid || quantityErrors.has(row.modelCode) || issueRows.has(row.uid)}" @change="rememberEditedRow(row)">
+            <td>{{ index+1 }}</td>
+            <td><span v-if="managed">{{ row.modelCode }}</span><el-select v-else v-model="row.modelCode" size="small" filterable :disabled="ro" placeholder="选型号" @change="changeModel(row)"><el-option v-for="m in enums.models" :key="m.modelCode" :label="m.modelCode" :value="m.modelCode"/></el-select></td>
+            <td>
+              <input v-if="!ro && !row.workOrderNo && quantityLimit(row)>0"
+                class="line-quantity-input" type="number" inputmode="numeric" step="1" :min="managed ? 0 : 1"
+                :max="quantityLimit(row)" :value="row.quantity" :aria-label="`第 ${index+1} 行数量`"
+                @change="setQuantity(row,$event.target)" @keydown.enter.prevent="$event.currentTarget.blur()"/>
+              <span v-else class="line-quantity-readonly">{{ row.quantity }}</span>
+              <div v-if="quantityErrors.has(row.modelCode)" class="required field-hint">{{ quantityErrors.get(row.modelCode) }}</div>
+            </td>
+            <template v-if="form.quoteType==='MAINT'">
+              <td><el-select v-model="row.levelCode" size="small" :disabled="ro" @change="changeLevel(row)"><el-option v-for="l in enums.levels" :key="l.code" :label="l.name" :value="l.code"/></el-select></td>
+              <td>
+                <div class="year-field" :class="{'year-field--invalid':!ro && !bandForYears(row.serviceYears)}" :aria-invalid="!ro && !bandForYears(row.serviceYears)">
+                  <QuoteStepper :value="row.serviceYears" :label="`第 ${index+1} 行使用年限`" unit=" 年" :readonly="ro"
+                    :decrease-by="yearStep(row,-1)" :increase-by="yearStep(row,1)"
+                    :can-adjust="delta=>!!bandForYears(Number(row.serviceYears)+delta)" @step="delta=>adjustYears(row,delta)"/>
+                  <div v-if="bandForYears(row.serviceYears) || !ro" class="field-hint">{{ bandForYears(row.serviceYears)?.label || '不在配置年限区间' }}</div>
+                </div>
+              </td>
+            </template>
+            <template v-else>
+              <td>
+                <el-select v-if="managed && !ro" :model-value="row.workOrderNo" :title="row.workOrderNo" size="small" filterable clearable placeholder="选择工单" aria-label="服务工单"
+                  :disabled="!row.modelCode || !quantityLimit(row)" :class="{'invalid-input':hasIssue(row,'workOrderNo')}" :aria-invalid="hasIssue(row,'workOrderNo')"
+                  no-data-text="没有匹配当前客户和型号的工单" popper-class="quote-work-order-dropdown" @change="selectLineOrder(row,$event)">
+                  <el-option v-for="order in ordersFor(row)" :key="order.workOrderNo" :label="order.workOrderNo" :value="order.workOrderNo"
+                    :disabled="form.lines.some(other=>other.uid!==row.uid && other.workOrderNo===order.workOrderNo)">
+                    <div class="work-order-option"><span>{{ order.workOrderNo }}</span><small v-if="order.serialNo">{{ order.serialNo }}</small></div>
+                  </el-option>
+                </el-select>
+                <span v-else class="repair-readonly-value" :title="row.workOrderNo">{{ row.workOrderNo || '—' }}</span>
+                <div v-for="message in issueMessages(row,'workOrderNo')" :key="message" class="required field-hint">{{ message }}</div>
+              </td>
+              <td>
+                <el-input v-if="ro || row.workOrderNo" class="repair-locked-field" :model-value="row.repairCode" :title="row.repairCode" size="small" placeholder="—" aria-label="报价代码"
+                  :class="{'invalid-input':hasIssue(row,'repairCode')}" readonly/>
+                <el-cascader v-else :model-value="repairPath(row)" :options="repairTree(row)" :show-all-levels="false" size="small" filterable clearable :disabled="!row.modelCode" placeholder="选择报价代码" aria-label="报价代码"
+                  :class="{'invalid-input':hasIssue(row,'repairCode')}" :aria-invalid="hasIssue(row,'repairCode')" @change="setRepairPath(row,$event)"/>
+                <div v-for="message in issueMessages(row,'repairCode')" :key="message" class="required field-hint">{{ message }}</div>
+                <div v-if="matchingRepairCodeHints.has(row.uid)" class="field-hint repair-match-hint">{{ matchingRepairCodeHints.get(row.uid) }}</div>
+              </td>
+              <td>
+                <el-input class="repair-locked-field" :model-value="row.serialNo" :title="row.serialNo" size="small" placeholder="—" aria-label="序列号（SN）"
+                  :class="{'invalid-input':hasIssue(row,'serialNo')}" readonly/>
+                <div v-for="message in issueMessages(row,'serialNo')" :key="message" class="required field-hint">{{ message }}</div>
+              </td>
+            </template>
+            <td class="line-tax">
+              <span v-if="managed" class="line-tax-rate">{{ row.taxPercent == null ? '—' : row.taxPercent + '%' }}</span>
+              <el-input-number v-else v-model="row.taxPercent" :class="{'invalid-input':row.taxPercent==null || !Number.isFinite(Number(row.taxPercent)) || row.taxPercent<0 || row.taxPercent>100}" size="small" :min="0" :max="100" :precision="2" :controls="false" :disabled="ro" aria-label="税率（%）"/>
+              <div class="field-hint">税额 {{ fenToYuanText(pricedOf(row).taxFen) }}</div>
+            </td>
             <td><el-input-number v-model="row.coefficient" size="small" :min="10" :max="200" :controls="false" :disabled="ro || !can('quote.price')" aria-label="折扣系数（%）"/></td>
-            <td><el-input-number v-model="row.taxPercent" :class="{'invalid-input':row.taxPercent==null || !Number.isFinite(Number(row.taxPercent)) || row.taxPercent<0 || row.taxPercent>100}" size="small" :min="0" :max="100" :precision="2" :controls="false" :disabled="ro" aria-label="税率（%）"/><div class="field-hint">税额 {{ fenToYuanText(pricedOf(row).taxFen) }}</div></td>
             <td class="num"><b>{{ fenToYuanText(pricedOf(row).lineAmountFen) }}</b><div class="field-hint">单价 {{ fenToYuanText(pricedOf(row).unitPriceFinalFen) }}</div><div class="field-hint apply-rate">适用：{{ pricedOf(row).rateText || '—' }}</div></td>
-            <td><el-button link type="primary" size="small" @click="toggleMore(row)">{{ row.expanded?'收起':'更多' }}</el-button><el-button v-if="!ro" link type="danger" size="small" @click="removeLine(index)">删除</el-button></td>
-          </tr><tr v-if="row.expanded" class="line-more"><td :colspan="9"><div class="more-fields"><div><label>标准单价 / 来源（只读）</label><b>{{ fenToYuanText(pricedOf(row).unitPriceStdFen) }}</b><div class="field-hint">{{ pricedOf(row).rateText || '—' }} · 取价时点 {{ pricedOf(row).pricedAt || pricedOf(row).priceAsOfAt || '—' }}</div></div><div><label>折扣快捷档（来自配置中心）</label><div class="editor-actions"><el-button v-for="coef in [100,...markupTiers,90,85,70]" :key="coef" size="small" :disabled="ro || !can('quote.price')" @click="row.coefficient=coef">{{ coef }}%</el-button></div></div><div><label>议价理由 <span v-if="Number(row.coefficient)<100" class="required">*</span></label><el-input v-model="row.discountReason" :disabled="ro" placeholder="折扣低于 100% 必填，至少 2 个字" :class="{'invalid-input':Number(row.coefficient)<100&&row.discountReason.trim().length<2}"/></div><div><label>备注</label><el-input v-model="row.remark" :disabled="ro" placeholder="会印在报价单上" maxlength="200"/></div></div></td></tr></template></tbody>
+            <td class="line-action-cell"><div class="line-actions"><el-button link type="primary" size="small" @click="toggleMore(row)">{{ row.expanded?'收起':'更多' }}</el-button><el-button v-if="!ro && (!managed || quantityErrors.has(row.modelCode))" link type="danger" size="small" @click="removeLine(row)">删除</el-button></div></td>
+          </tr><tr v-if="row.expanded" class="line-more"><td :colspan="form.quoteType==='MAINT' ? 9 : 10"><div class="more-fields"><div><label>标准单价 / 来源（只读）</label><b>{{ fenToYuanText(pricedOf(row).unitPriceStdFen) }}</b><div class="field-hint">{{ pricedOf(row).rateText || '—' }} · 取价时点 {{ pricedOf(row).pricedAt || pricedOf(row).priceAsOfAt || '—' }}</div></div><div><label>折扣快捷档（来自配置中心）</label><div class="editor-actions"><el-button v-for="coef in [100,...markupTiers,90,85,70]" :key="coef" size="small" :disabled="ro || !can('quote.price')" @click="row.coefficient=coef">{{ coef }}%</el-button></div></div><div><label>议价理由 <span v-if="Number(row.coefficient)<100" class="required">*</span></label><el-input v-model="row.discountReason" :disabled="ro" placeholder="折扣低于 100% 必填，至少 2 个字" :class="{'invalid-input':Number(row.coefficient)<100&&row.discountReason.trim().length<2}"/></div><div><label>备注</label><el-input v-model="row.remark" :disabled="ro" placeholder="会印在报价单上" maxlength="200"/></div></div></td></tr></template></tbody>
         </table></div>
-        <div v-if="!form.lines.length" class="line-empty">还没有明细行</div><div class="lines-foot"><el-button v-if="!ro" type="primary" plain @click="addLine">＋ 添加明细行</el-button></div>
+        <div v-if="!form.lines.length" class="line-empty">{{ waitingForOpportunity ? '请先选择关联商机' : '还没有明细行' }}</div>
+        <div v-if="!ro && !opportunityControlled" class="lines-foot"><el-button type="primary" plain @click="addLine">＋ 添加明细行</el-button></div>
       </el-card>
       <el-card shadow="never" class="mb16" data-guide="quote-summary"><template #header><div class="card-head"><b>③ 实时算价</b></div></template>
         <div class="quote-summary" :class="{'is-stale':stale}"><div><span>标准合计（折扣前）</span><b>{{ fenToYuanText(summary.standardAmountTotalFen) }}</b></div><div><span>整单最小系数</span><b>{{ summary.minCoefficientBp==null?'—':summary.minCoefficientBp/100+'%' }}</b></div><div><span>未税金额</span><b>{{ fenToYuanText(summary.amountExclTaxFen) }}</b></div><div><span>税额（按行税率）</span><b>{{ fenToYuanText(summary.taxFen) }}</b></div><div class="summary-total"><span>含税合计</span><b>{{ fenToYuanText(summary.amountInclTaxFen) }}</b></div></div>
         <el-alert v-if="stale" title="当前明细算价失败，合计是上次成功的结果，不能据此发出。" type="warning" :closable="false" class="mt12"/>
       </el-card>
     </template>
+    </div>
+    <QuotePreview v-if="draftPreview" :draft="draftPreview" @back="draftPreview=null"/>
+    <BatchRepairWorkOrders v-if="batchWorkOrders" :orders="batchWorkOrders" :capacity="batchWorkOrderCapacity"
+      @close="batchWorkOrders=null" @apply="applyBatchWorkOrders"/>
   </div>
 </template>
 <script setup>
@@ -66,7 +148,7 @@
  *     状态机在 mock 层，页面不自己写 if (status === 'DRAFT')。
  *  3. **客户档案不是必填**：报价早于建档。有编码带编码，纯手输只带名称（后端会校验名称 ≥2 字）。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, View } from '@element-plus/icons-vue'
@@ -74,7 +156,12 @@ import Mock from '@/mock'
 import { canCap } from '@/permissions'
 import { fenToYuanText, taxRateText } from '@/quote-display'
 import QuoteStatusTag from './components/QuoteStatusTag.vue'
+import QuoteStepper from './components/QuoteStepper.vue'
+import QuotePreview from './QuotePreview.vue'
+import BatchRepairWorkOrders from './components/BatchRepairWorkOrders.vue'
+import {allocateRepairWorkOrders,isRepairWorkOrderSlot} from '@/lib/quote/repair-lines'
 import {createUnsavedLeaveGuard} from '@/lib/quote/unsaved-changes'
+import {showQuoteIssueProblems} from '@/lib/quote/issue-feedback'
 
 const route = useRoute()
 const router = useRouter()
@@ -85,6 +172,30 @@ const can = (cap) => canCap(meRole, cap)
 
 const isNew = computed(() => String(route.params.id || '') === 'new')
 
+import { defaultQuoteServiceYears, modelTotals, planOverflowCleanup, quantityDifferences, quoteLineReady, syncQuoteQuantities } from '@/lib/quote/opportunity-basis'
+const opportunityBasis = ref(null)
+const quoteOwners = ref([])
+const pendingSync = ref(false)
+const managed = computed(() => Boolean(opportunityBasis.value || frozenQuote.value?.opportunityBasis))
+const opportunityControlled = computed(() => isNew.value || managed.value)
+const waitingForOpportunity = computed(() => isNew.value && !opportunityBasis.value)
+const requestedQuantities=computed(()=>modelTotals(opportunityBasis.value?.products))
+const editedRows = reactive(new Map())
+const quantityChanges = computed(() => managed.value && !ro.value
+  ? quantityDifferences(opportunityBasis.value?.products || [],form.lines)
+  : [])
+const quantityErrors = computed(() => {
+  return new Map(quantityChanges.value
+    .filter(item => item.quoted > item.requested)
+    .map(item => [item.model,`超出 ${item.quoted - item.requested} 台`]))
+})
+const overflowCleanup = computed(() => planOverflowCleanup(quantityChanges.value, form.lines, editedRows, hasLineContent))
+const differenceText = computed(() => {
+  const changes=frozenQuote.value?.opportunityChanges
+  if (!changes) return ''
+  const detail=changes.quantities.map(item=>`${item.model}：报价 ${item.quoted}，商机 ${item.requested}`).join('、')
+  return [changes.fields.length?'商机基础资料已变更':'',detail].filter(Boolean).join(' · ')
+})
 const enums = ref({ quoteTypes: [], lineTypes: [], levels: [], lineTypeLevels: null, quoteTypeLineTypes: null, models: [], repairCodes: [], statuses: [], rateAxis: null, caliber: null, policy: null })
 const form = reactive({
   quoteNo: '', revisionNo:1, revisionRef:'', isHistorical:false,
@@ -93,7 +204,7 @@ const form = reactive({
   customerCode: '',
   customerName: '',
   projectName:'', workOrderNo:'',
-  opportunityId: null, salesOwnerId:null, salesOwnerName:'',
+  opportunityId: null, quoteOwnerId:null, salesOwnerId:null, salesOwnerName:'',
   oppNo: '',
   contactName: '',
   contactPhone: '',
@@ -104,13 +215,17 @@ const form = reactive({
   lines: [],
 })
 const oppOptions = ref([])
-const selectedSalesOwnerName=computed(()=>form.salesOwnerName||'-')
+const selectedSalesOwnerName=computed(()=>frozenQuote.value?.quoteOwnerName || form.salesOwnerName||'-')
 const frozenQuote=ref(null)
 const bindingLocked=computed(()=>!isNew.value && !!frozenQuote.value?.opportunityId)
 const customerSelection=computed(()=>form.customerCode || form.customerName || '')
 const status = ref('DRAFT')
 const defaultCoefficient = computed(() => Number(enums.value.caliber?.defaultCoefficient || 100))
 const companyOptions = computed(() => (enums.value.companies?.list || []).filter((x) => x.enabled !== false))
+const visibleCompanies=computed(() => {
+ const existing=enums.value.companies?.list.find(item=>item.id===form.companyId)
+ return existing && !companyOptions.value.includes(existing) ? [...companyOptions.value,existing] : companyOptions.value
+})
 const markupTiers = computed(() => (enums.value.policy?.markup_tiers || []).filter((x) => Number(x) > 100).map(Number))
 const batchCoef = ref(100)
 const rowVersion = ref(null)
@@ -118,6 +233,30 @@ const formRef = ref(null)
 const saving = ref(false)
 const issuing = ref(false)
 const loadError = ref(null)
+const draftPreview = ref(null)
+const batchWorkOrders = ref(null)
+const batchWorkOrderCapacity = computed(() => modelTotals(
+  form.lines.filter(row=>row.modelCode && Number(row.quantity)>0 && isRepairWorkOrderSlot(row)), 'modelCode'))
+const matchingRepairCodeHints = computed(() => {
+  const hints = new Map()
+  if (ro.value || form.quoteType!=='REPAIR') return hints
+  const groups = new Map()
+  for (const row of form.lines) {
+    if (!row.modelCode || !row.repairCode || !(row.quantity>0)) continue
+    const key = JSON.stringify([row.modelCode,row.repairCode])
+    if (!groups.has(key)) groups.set(key, {manual:[],linked:0})
+    const group = groups.get(key)
+    if (row.workOrderNo) group.linked += 1
+    else group.manual.push(row.uid)
+  }
+  for (const {manual,linked} of groups.values()) {
+    const matches = manual.length + linked - 1
+    if (matches<1) continue
+    const text = `同型号同代码另有 ${matches} 行${linked ? `（${linked} 行已关联工单）` : ''}`
+    for (const uid of manual) hints.set(uid,text)
+  }
+  return hints
+})
 
 /* 取价结果：行金额/派生文案按行 uid 存，汇总单放一份 —— 行数组本身不掺计算结果，
    否则「用户改输入」与「后端回填」会互相覆盖 */
@@ -128,6 +267,11 @@ const priceNotice = ref('')
 const stale = ref(false)
 /* 后端 fail() 会带回 lineNo（结构化定位），据此把出错那行标红，不用去解析中文 msg */
 const errorUid = ref('')
+const issueRows = reactive(new Map())
+const hasIssue = (row,field) => issueRows.get(row.uid)?.some(problem=>problem.field===field) || false
+const issueMessages = (row, field) => [...new Set((issueRows.get(row.uid) || [])
+  .filter(problem=>problem.field===field)
+  .map(problem=>problem.msg))]
 
 let uidSeq = 0
 const nextUid = () => ++uidSeq
@@ -154,7 +298,7 @@ const defaultValidDays = () => {
 
 /* ---------- 权限与可编辑性 ---------- */
 const act = computed(() => Mock.quoteActions(isNew.value ? 'DRAFT' : status.value))
-const editable = computed(() => (isNew.value ? can('quote.create') : !form.isHistorical && !frozenQuote.value?.restoredFromRevision && act.value.canEdit && can('quote.edit')))
+const editable = computed(() => (isNew.value ? can('quote.create') : !form.isHistorical && !frozenQuote.value?.commercialLocked && !frozenQuote.value?.requiresOpportunitySetup && !frozenQuote.value?.restoredFromRevision && act.value.canEdit && can('quote.edit')))
 const ro = computed(() => !editable.value)
 
 /* 折扣死锁：没有 quote.price、但单子里已有折扣 → 保存/发出必然被后端 403。
@@ -241,14 +385,57 @@ const ageBandLabel = (code) => {
   return hit ? hit.label : code
 }
 
-const maxYears=computed(()=>Math.max(1,...(enums.value.rateAxis?.ageBands||[]).map(b=>b.max)))
-const bandForYears=years=>(enums.value.rateAxis?.ageBands||[]).find(b=>years>=b.min&&years<=b.max)?.label || '不在配置年限区间'
-function changeLevel(row){row.lineType=(enums.value.levels.find(l=>l.code===row.levelCode)?.lineTypes||[])[0] || 'MAINT_SERVICE'}
+const ageBands = computed(() => enums.value.rateAxis?.ageBands || [])
+const defaultServiceYears = computed(() => defaultQuoteServiceYears(ageBands.value))
+function bandForYears(years) {
+  const value = Number(years)
+  return Number.isInteger(value) ? ageBands.value.find(band => value >= band.min && value <= band.max) : undefined
+}
+function yearStep(row, direction) {
+  const current = Number(row.serviceYears)
+  const candidates = ageBands.value.map(band => direction < 0
+    ? Math.min(current - 1, band.max)
+    : Math.max(current + 1, band.min))
+    .filter(value => bandForYears(value))
+    .map(value => Math.abs(value - current))
+  return candidates.length ? Math.min(...candidates) : 1
+}
+function adjustYears(row, delta) {
+  const years = Number(row.serviceYears) + delta
+  if (ro.value || !bandForYears(years)) return
+  row.serviceYears = years
+  rememberEditedRow(row)
+}
+function changeLevel(row){
+  row.lineType=(enums.value.levels.find(l=>l.code===row.levelCode)?.lineTypes||[])[0] || 'MAINT_SERVICE'
+  rememberEditedRow(row)
+}
 function changeModel(row){if(row.repairCode&&!repairCodesFor(row).some(code=>code.repairCode===row.repairCode)){row.repairCode='';ElMessage.warning('原维修代码不适用新型号，请重新选择')}}
 function repairTree(row){return [{value:'MODEL',label:'本型号',children:repairCodesFor(row).filter(c=>c.scope==='MODEL').map(c=>({value:c.repairCode,label:c.repairCode+' · '+c.faultSymptom}))},{value:'ALL',label:'全型号通用',children:repairCodesFor(row).filter(c=>c.scope!=='MODEL').map(c=>({value:c.repairCode,label:c.repairCode+' · '+c.faultSymptom}))}].filter(group=>group.children.length)}
 function repairPath(row){const code=repairCodesFor(row).find(c=>c.repairCode===row.repairCode);return code?[code.scope==='MODEL'?'MODEL':'ALL',code.repairCode]:[]}
-function setRepairPath(row,path){row.repairCode=path?.[1] || '';row.lineType='REPAIR_ITEM'}
-async function previewDraft(){if(ro.value)return goPreview();if(!(await validateAll()))return;const r=Mock.saveQuote(buildPayload());if(r.code!==200)return showQuoteMutationError(r);markClean();router.push(`/quote/${r.data.revisionRef || r.data.quoteNo}/preview`)}
+function setRepairPath(row,path){
+  if (ro.value || row.workOrderNo) return
+  row.repairCode=path?.[1] || ''
+  row.lineType='REPAIR_ITEM'
+  rememberEditedRow(row)
+}
+async function previewDraft() {
+  if (ro.value) return goPreview()
+  if (!(await validateAll())) return
+  const { quoteType, taxRateBp, lines, companyId, validFrom, validTo, projectName, customerName, contactName, contactPhone, remark } = buildPayload()
+  const ready = lines.flatMap((line, index) => isRowReady(form.lines[index]) ? [{...line,lineNo:index+1}] : [])
+  const result = Mock.priceQuoteLines({quoteType,taxRateBp,lines:ready})
+  if (result.code!==200) {
+    errorUid.value = form.lines[Number(result.lineNo)-1]?.uid || ''
+    return ElMessage.error(result.msg)
+  }
+  const priced = new Map(result.data.lines.map(line=>[line.lineNo,line]))
+  draftPreview.value = {
+    ...result.data.summary, status:'DRAFT', quoteNo:form.quoteNo, revisionNo:form.revisionNo,
+    quoteType, taxRateBp, companyId, validFrom, validTo, projectName, customerName, contactName, contactPhone, remark,
+    lines:lines.map((line,index)=>({...line,lineNo:index+1,...priced.get(index+1)})),
+  }
+}
 
 /* ---------- 客户档案：远程搜索 + 回填 ---------- */
 const workOrderOptions=ref([]),workOrderLoading=ref(false),workOrderCache=new Map()
@@ -302,40 +489,175 @@ watch(()=>[form.customerCode,form.quoteType],()=>{
  searchWorkOrders('')
 })
 
+function ordersFor(row){
+ const orders=workOrderOptions.value.filter(order=>order.modelCode===row.modelCode &&
+   (form.customerCode ? order.customerCode===form.customerCode : order.customerName===form.customerName))
+ return row.workOrderNo && !orders.some(order=>order.workOrderNo===row.workOrderNo)
+   ? [...orders,{workOrderNo:row.workOrderNo}] : orders
+}
+function openBatchWorkOrders() {
+  if (ro.value || !managed.value || quantityErrors.value.size || !batchWorkOrderCapacity.value.size) return
+  const orders = []
+  for (let pageNum=1; ; pageNum+=1) {
+    const result = Mock.listMesWorkOrders({customerCode:form.customerCode || '', pageNum, pageSize:100})
+    if (result.code!==200) return ElMessage.error(result.msg)
+    const rows = result.rows || []
+    orders.push(...rows)
+    if (!rows.length || orders.length>=result.total) break
+  }
+  const used = new Set(form.lines.map(row=>row.workOrderNo).filter(Boolean))
+  batchWorkOrders.value = orders.filter(order=>
+    (form.customerCode ? order.customerCode===form.customerCode : order.customerName===form.customerName)
+    && batchWorkOrderCapacity.value.has(order.modelCode) && !used.has(order.workOrderNo)
+    && repairCodesFor(order).some(code=>code.repairCode===order.repairCode))
+}
+function applyBatchWorkOrders(orders) {
+  if (ro.value || !managed.value || !batchWorkOrders.value || !orders.length || quantityErrors.value.size) return
+  const lines = allocateRepairWorkOrders(form.lines, orders, (row, order) => ({
+    ...row, uid:nextUid(), quantity:1, workOrderNo:order.workOrderNo,
+    repairCode:order.repairCode, serialNo:order.serialNo || '', expanded:false,
+  }))
+  if (!lines) return ElMessage.warning('可关联的数量或工单已变化，请重新选择')
+  form.lines = lines
+  for (const order of orders) {
+    workOrderCache.set(order.workOrderNo, order)
+    rememberEditedRow(form.lines.find(row=>row.workOrderNo===order.workOrderNo))
+  }
+  batchWorkOrders.value = null
+}
+function selectLineOrder(row,value){
+ if (ro.value || !managed.value || !quantityLimit(row)) return
+ const order=workOrderCache.get(value)
+ if (value && (!order || !ordersFor(row).some(candidate=>candidate.workOrderNo===value) ||
+   form.lines.some(other=>other.uid!==row.uid && other.workOrderNo===value))) return
+ row.workOrderNo=order?.workOrderNo||''
+ row.serialNo=order?.serialNo||''
+ row.repairCode=order?.repairCode||''
+ if (order) row.quantity=1
+ rememberEditedRow(row)
+ balanceRows()
+ if (order && !repairCodesFor(row).some(code=>code.repairCode===row.repairCode)) {
+  ElMessage.warning('该工单没有可用报价代码，请先补工单或维修代码配置')
+ }
+}
+function hasLineContent(row){
+ return Boolean(row.workOrderNo || row.repairCode || row.levelCode || row.remark || row.discountReason)
+}
+function makeRemainder(modelCode,quantity){
+ return {...newLine(),modelCode,quantity,levelCode:'',taxPercent:form.taxRateBp/100}
+}
+function rememberEditedRow(row) {
+  if (ro.value) return
+  issueRows.delete(row.uid)
+  if (row.modelCode) editedRows.set(row.modelCode, row.uid)
+}
+function balanceRows(dropRemoved=false){
+ if(opportunityBasis.value)form.lines=syncQuoteQuantities(opportunityBasis.value.products,form.lines,makeRemainder,{dropRemoved})
+}
+function quantityLimit(row) {
+  return opportunityControlled.value ? requestedQuantities.value.get(row.modelCode) || 0 : Number.MAX_SAFE_INTEGER
+}
+async function setQuantity(row,input){
+  const limit = quantityLimit(row)
+  const entered = input.valueAsNumber
+  const minimum = managed.value ? 0 : 1
+  if (ro.value || row.workOrderNo || !limit || !Number.isFinite(entered) || entered < minimum) {
+    input.value = row.quantity
+    return
+  }
+  const quantity = Math.min(Math.trunc(entered),limit)
+  if (quantity===0 && hasLineContent(row)) {
+    input.value = row.quantity
+    try {
+      await ElMessageBox.confirm('数量归零将移除已填写的明细，确认继续？','确认归零',{type:'warning',confirmButtonClass:'el-button--danger'})
+    } catch { return }
+    if (ro.value || !form.lines.includes(row)) return
+  }
+  input.value = quantity
+  row.quantity = quantity
+  rememberEditedRow(row)
+  balanceRows()
+}
+async function syncDraft(){
+ const expected=new Set(opportunityBasis.value.products.map(item=>item.model))
+ if(form.lines.some(row=>!expected.has(row.modelCode)&&hasLineContent(row))){
+  try{await ElMessageBox.confirm('同步将移除商机已删除的型号及其明细，确认继续？','同步商机明细',{type:'warning',confirmButtonClass:'el-button--danger'})}
+  catch{return}
+ }
+ balanceRows(true)
+ pendingSync.value=false
+ schedulePrice()
+}
+function setOpportunityFields(data){
+ Object.assign(form,{oppNo:data.oppNo,projectName:data.projectName,customerCode:data.customerCode,customerName:data.customerName,
+  companyId:data.companyId || form.companyId,taxRateBp:data.taxRateBp ?? 600})
+ quoteOwners.value=data.quoteOwners || []
+ opportunityBasis.value=data.managed?data:null
+}
 function onCustomerSelection(value){
   if(custCache.has(value)){form.customerCode=value;onCustomerPick(value)}
   else {form.customerCode='';form.customerName=String(value||'');form.contactName='';form.contactPhone=''}
 }
 async function onOpportunityPick(id){
-  if(!id){form.oppNo='';form.salesOwnerId=null;form.salesOwnerName='';return}
+  const previousId=oppOptions.value.find(item=>item.opp_no===form.oppNo)?.oppId ?? null
+  if (isNew.value && previousId && Number(id)!==previousId) {
+    const previousSelection={...buildPayload(),opportunityId:previousId}
+    delete previousSelection.quoteNo
+    delete previousSelection.rowVersion
+    if (cleanState.value!==null && JSON.stringify(previousSelection)!==cleanState.value) {
+      try{await ElMessageBox.confirm('切换商机会清空已录入的明细、工单、序列号和联系人修改，确认切换？','切换商机',{type:'warning',confirmButtonClass:'el-button--danger'})}
+      catch{form.opportunityId=previousId;return}
+    }
+  }
+  if(!id){
+    Object.assign(form,{oppNo:'',quoteOwnerId:null,salesOwnerId:null,salesOwnerName:'',projectName:'',customerCode:'',customerName:'',contactName:'',contactPhone:'',workOrderNo:'',lines:[]})
+    opportunityBasis.value=null
+    markClean()
+    return
+  }
   const entry = oppOptions.value.find(item => Number(item.oppId) === Number(id))
   if (isNew.value && entry?.existingQuoteRef) {
     form.opportunityId = oppOptions.value.find(item => item.opp_no === form.oppNo)?.oppId ?? null
     const current = Mock.getQuote(entry.existingQuoteRef).data
     const suffix = current?.status === 'DRAFT' && !current.restoredFromRevision ? '' : '/preview'
+    markClean()
     await router.replace('/quote/' + entry.existingQuoteRef + suffix)
     return
   }
-  if (entry?.quoteType && form.quoteType !== entry.quoteType) applyType(entry.quoteType)
   const r=Mock.getOpportunityQuotePrefill(Number(id))
   if(r.code!==200){
     // 助理代录保留最小目录例外，不借绑定读取越界商机详情。
     const minimal=oppOptions.value.find(o=>Number(o.oppId)===Number(id))
-    if(r.code!==403||!minimal)return ElMessage.error(r.msg)
+    if(r.code!==403||!minimal){form.opportunityId=previousId;return ElMessage.error(r.msg)}
+    if (isNew.value){form.opportunityId=previousId;return ElMessage.warning('请先取得经办此商机的权限')}
     form.oppNo=minimal.opp_no;form.salesOwnerId=minimal.ownerId||null;form.salesOwnerName=minimal.ownerName||'-';return
   }
   const p=r.data
+  if (isNew.value && (!p.managed || ![600,1300].includes(Number(p.taxRateBp)))) {
+    form.opportunityId=previousId
+    return ElMessage.warning('请先在商机补齐服务主体和 6% 或 13% 税率')
+  }
+  if (p.quoteType && form.quoteType !== p.quoteType) applyType(p.quoteType)
+  setOpportunityFields(p)
+  if (p.managed) {
+    const preferred = route.query.origin==='opportunity' ? Number(route.query.quoteOwnerId) : p.businessOwnerId || Mock.crmMe().data.userId
+    form.quoteOwnerId = quoteOwners.value.some(person=>person.userId===preferred) ? preferred : null
+    form.lines = []
+    form.workOrderNo = ''
+  }
   form.oppNo=p.oppNo;form.salesOwnerId=p.salesOwnerId;form.salesOwnerName=p.salesOwnerName
   form.projectName=p.projectName;form.customerCode=p.customerCode;form.customerName=p.customerName
   form.contactName=p.contactName;form.contactPhone=p.contactPhone
   if(p.customerCode){const customer={customerCode:p.customerCode,customerName:p.customerName,contactName:p.contactName,contactPhone:p.contactPhone};custCache.set(p.customerCode,customer);if(!custOptions.value.some(c=>c.customerCode===p.customerCode))custOptions.value.push(customer)}
-  if (!form.lines.length || (form.lines.length === 1 && !form.lines[0].modelCode)) {
+  if (p.managed) balanceRows()
+  else if (!form.lines.length || (form.lines.length === 1 && !form.lines[0].modelCode)) {
     form.lines = (p.products || []).map(item => ({
       ...newLine(), modelCode:item.model, quantity:item.quantity,
       taxPercent:p.taxRateBp == null ? 6 : p.taxRateBp/100,
     }))
     if (!form.lines.length) addLine()
   }
+  markClean()
 }
 function toggleMore(row){row.expanded=!row.expanded}
 
@@ -348,10 +670,10 @@ function newLine() {
     uid: nextUid(),
     lineType: defaultLineType(),
     modelCode: '',
-    serviceYears: repair ? null : (enums.value.rateAxis?.ageBands[0]?.min || 1),
+    serviceYears: repair ? null : defaultServiceYears.value,
     /* 档位给个默认值：STANDARD 是基础档，多半人就用它；留空会让人以为忘了选 */
     levelCode: repair ? '' : (enums.value.levels[0]?.code || ''),
-    repairCode: '',
+    repairCode: '', workOrderNo:'',
     quantity: 1,
     coefficient: defaultCoefficient.value, taxPercent:6,
     discountReason: '',
@@ -370,20 +692,47 @@ function applyBatchCoef() {
   ElMessage.success(`已将整单系数填充为 ${value}%`)
 }
 
-async function removeLine(index) {
+async function removeLine(row) {
+  if (ro.value || (managed.value && !quantityErrors.value.has(row.modelCode))) return
   try {
     await ElMessageBox.confirm('确认删除这条报价明细？', '删除报价明细', { type: 'warning', confirmButtonText: '确认删除', confirmButtonClass: 'el-button--danger', cancelButtonText: '取消' })
-    form.lines.splice(index, 1)
+    if (ro.value || (managed.value && !quantityErrors.value.has(row.modelCode))) return
+    form.lines=form.lines.filter(line=>line.uid!==row.uid)
+    balanceRows()
   } catch {}
+}
+
+async function clearOverflow() {
+  const changes = overflowCleanup.value
+  if (!changes.size) return
+  const details = form.lines.flatMap((row, index) => {
+    if (!changes.has(row.uid)) return []
+    const quantity = changes.get(row.uid)
+    return [h('li', `第 ${index + 1} 行 · ${row.modelCode} · ${quantity==null ? `删除 ${row.quantity} 台` : `${row.quantity} 台 → ${quantity} 台`}`)]
+  })
+  const hasRemovals = [...changes.values()].includes(null)
+  try {
+    await ElMessageBox.confirm(
+      h('div', [h('p', hasRemovals ? '确认清理以下明细？不足的数量将自动补为待填写明细。' : '确认将以下明细调整到商机数量上限？'), h('ul', details)]),
+      '清理超量明细',
+      {type:'warning', confirmButtonText:hasRemovals ? '确认清理' : '确认调整', confirmButtonClass:'el-button--danger', cancelButtonText:'取消'},
+    )
+  } catch { return }
+  const current = overflowCleanup.value
+  if (current.size !== changes.size || [...changes].some(([uid, value]) => current.get(uid) !== value)) return
+  form.lines = form.lines.filter(row => changes.get(row.uid) !== null)
+  for (const row of form.lines) {
+    if (changes.has(row.uid)) row.quantity = changes.get(row.uid)
+  }
+  pendingSync.value = pendingSync.value && form.lines.some(row => !requestedQuantities.value.has(row.modelCode) && hasLineContent(row))
+  balanceRows()
 }
 
 /* 行「齐没齐」：没齐的行不发去算价（后端会按行号报错，一个空行就让整单算不出钱）。
    这不是业务校验，只是为了不在用户还没选型号时就弹「第 1 行必须给 modelCode」。 */
 const isRowReady = (row) => (form.quoteType === 'REPAIR'
   ? !!row.repairCode
-  : !!row.modelCode && !!row.levelCode && Number.isInteger(Number(row.serviceYears)))
-
-const incompleteCount = computed(() => form.lines.filter((r) => !isRowReady(r)).length)
+  : quoteLineReady(row,form.quoteType) && !!bandForYears(row.serviceYears))
 
 const toPayloadLine = (row) => {
   const base = {
@@ -393,7 +742,7 @@ const toPayloadLine = (row) => {
     discountReason: row.discountReason || '',
     remark: row.remark,
   }
-  if (form.quoteType === 'REPAIR') return { ...base, modelCode:row.modelCode, serialNo:row.serialNo, repairCode: row.repairCode }
+  if (form.quoteType === 'REPAIR') return { ...base, modelCode:row.modelCode, serialNo:row.serialNo, repairCode:row.repairCode, ...(managed.value && {workOrderNo:row.workOrderNo}) }
   return { ...base, modelCode: row.modelCode, serviceYears: row.serviceYears, levelCode: row.levelCode }
 }
 
@@ -498,9 +847,18 @@ function applyType(next) {
 
 /* ---------- 校验 ---------- */
 const rules = {
+  opportunityId:[{required:true,message:'请选择正式商机',trigger:'change'}],
+  quoteOwnerId:[{validator:(_rule,value,callback)=>{
+    if (!managed.value || quoteOwners.value.some(person=>person.userId===value)) return callback()
+    callback(new Error('请选择报价负责人'))
+  },trigger:'change'}],
   workOrderNo:[{validator:(_rule,value,cb)=>{const row=workOrderCache.get(value);return row?.customerCode&&form.customerCode&&row.customerCode!==form.customerCode?cb(new Error('工单客户与报价客户不一致')):cb()},trigger:'change'}],
   projectName:[{required:true,message:'请填写项目名称',trigger:'blur'}],
   contactPhone:[{validator:(_rule,value,cb)=>!value || /^[0-9-]{7,20}$/.test(value)?cb():cb(new Error('电话须为 7–20 位数字或横线')),trigger:'blur'}],
+  validTo:[{validator:(_rule,_value,cb)=>{
+    if(!form.validFrom || !form.validTo)return cb(new Error('请选择报价的开始日期和结束日期'))
+    return form.validTo < form.validFrom ? cb(new Error('报价结束日期不能早于开始日期')) : cb()
+  },trigger:'change'}],
   quoteType: [{ required: true, message: '请选择报价类型', trigger: 'change' }],
   customerName: [
     {
@@ -598,6 +956,7 @@ function showQuoteMutationError(result) {
 }
 
 function fillForm(q) {
+  issueRows.clear()
   frozenQuote.value=q
   form.revisionNo=q.revisionNo||1;form.revisionRef=q.revisionRef||q.quoteNo;form.isHistorical=!!q.isHistorical
   form.quoteNo = q.quoteNo
@@ -625,14 +984,30 @@ function fillForm(q) {
     uid: nextUid(),
     lineType: l.lineType,
     modelCode: l.modelCode || '',
-    serviceYears: l.serviceYears == null ? null : l.serviceYears,
+    serviceYears: l.serviceYears == null
+      ? (q.quoteType==='MAINT' && q.status==='DRAFT' && !q.isHistorical && !q.restoredFromRevision ? defaultServiceYears.value : null)
+      : Number(l.serviceYears),
     levelCode: l.levelCode || '',
-    repairCode: l.repairCode || '',
+    repairCode: l.repairCode || '',workOrderNo:l.workOrderNo || '',
     quantity: l.quantity,
     coefficient: Number(l.coefficient || 100), taxPercent:Number(l.taxRateBp ?? q.taxRateBp ?? 600)/100,
     discountReason: l.discountReason || '',
     remark: l.remark || '', serialNo:l.serialNo || '', expanded:false,
   }))
+  form.quoteOwnerId=q.quoteOwnerId ?? null
+  pendingSync.value=false
+  opportunityBasis.value=null
+  if (q.opportunityId && q.status==='DRAFT' && !q.isHistorical && !q.restoredFromRevision) {
+    const data=Mock.getOpportunityQuotePrefill(q.opportunityId).data
+    if(data?.managed){
+      setOpportunityFields(data)
+      form.lines.forEach(row=>row.taxPercent=form.taxRateBp/100)
+      const expected=new Set(data.products.map(item=>item.model))
+      const removed=form.lines.filter(row=>!expected.has(row.modelCode))
+      pendingSync.value=removed.some(hasLineContent)
+      balanceRows(!pendingSync.value)
+    }
+  }
   /* 老单据的客户若不在当前选项里，补一条占位选项，否则下拉显示成空编码 */
   if (form.customerCode) {
     custCache.set(form.customerCode, {
@@ -679,6 +1054,8 @@ async function applyQueryPrefill() {
 function buildPayload() {
   const payload = {
     quoteType: form.quoteType,
+    enforceOpportunityBasis:true,
+    ...(managed.value && {quoteOwnerId:form.quoteOwnerId}),
     companyId: form.companyId,
     taxRateBp: form.taxRateBp,
     validFrom: form.validFrom,
@@ -726,6 +1103,14 @@ onBeforeRouteUpdate(confirmLeave)
 onBeforeUnmount(()=>{window.removeEventListener('beforeunload',warnBeforeUnload);if(priceTimer)clearTimeout(priceTimer)})
 
 async function validateAll() {
+  if (pendingSync.value) { ElMessage.warning('请先同步商机明细');return false }
+  if (form.quoteType==='MAINT') {
+    const invalidYear = form.lines.findIndex(row => !bandForYears(row.serviceYears))
+    if (invalidYear >= 0) {
+      ElMessage.warning(`第 ${invalidYear + 1} 行使用年限不在配置区间内`)
+      return false
+    }
+  }
   if (!formRef.value) return true
   try {
     await formRef.value.validate()
@@ -754,11 +1139,26 @@ async function doSaveDraft() {
 }
 
 async function doIssue() {
-  if (!form.lines.length) return ElMessage.warning('还没有明细行，不能发出')
-  if (!(await validateAll())) return
+  const problems = []
+  issueRows.clear()
+  try { await formRef.value?.validate() }
+  catch (fields) {
+    for (const [field, errors] of Object.entries(fields)) {
+      for (const error of errors) problems.push({field,msg:error.message})
+    }
+  }
+  if (pendingSync.value) problems.push({field:'lines',msg:'请先同步商机明细'})
+  const validation = Mock.validateQuoteIssue(buildPayload())
+  if (validation.code!==200) {
+    for (const problem of validation.issues || [{msg:validation.msg}]) {
+      if (!problem.lineNo && problems.some(item=>item.field && item.field===problem.field)) continue
+      problems.push(problem)
+    }
+  }
+  if (problems.length) return showIssueErrors(problems)
   try {
     await ElMessageBox.confirm(
-      (form.quoteType==='REPAIR' && form.lines.some(line=>!String(line.serialNo||'').trim()) ? '有维修明细未填序列号，纸面将显示「—」。' : '') + '发出后本版内容和金额冻结，客户看到的金额以本次发出为准。确认发出？',
+      (!managed.value && form.quoteType==='REPAIR' && form.lines.some(line=>!String(line.serialNo||'').trim()) ? '有维修明细未填序列号，纸面将显示「—」。' : '') + '发出后本版内容和金额冻结，客户看到的金额以本次发出为准。确认发出？',
       '发出报价',
       { type: 'warning', confirmButtonText: '确认发出', cancelButtonText: '取消' }
     )
@@ -766,27 +1166,27 @@ async function doIssue() {
     return
   }
   issuing.value = true
-  /* 先保存再发出：草稿上的改动不发一次保存就会丢，用户以为发的是最新版 */
-  const saved = Mock.saveQuote(buildPayload())
-  if (saved.code !== 200) {
-    issuing.value = false
-    return showQuoteMutationError(saved)
-  }
-  loadQuote(saved.data.revisionRef || saved.data.quoteNo)
-  const r = Mock.issueQuote(saved.data.revisionRef || saved.data.quoteNo)
+  const r = Mock.issueEditedQuote(buildPayload())
+  issuing.value = false
   if (r.code !== 200) {
-    issuing.value = false
+    if (r.issues?.length) return showIssueErrors(r.issues)
     return showQuoteMutationError(r)
   }
   markClean()
   ElMessage.success(r.msg)
-  if (isNew.value) {
-    router.replace(`/quote/${saved.data.revisionRef || saved.data.quoteNo}`)
-  } else {
-    /* 发出后必须立刻转只读：路径没变、组件不重建，只能主动重载 */
-    loadQuote(saved.data.revisionRef || saved.data.quoteNo)
+  const ref = r.data.revisionRef || r.data.quoteNo
+  if (isNew.value) router.replace(`/quote/${ref}`)
+  else loadQuote(ref)
+}
+
+function showIssueErrors(problems) {
+  for (const problem of problems) {
+    const row = form.lines[problem.lineNo - 1]
+    if (!row) continue
+    issueRows.set(row.uid,[...(issueRows.get(row.uid) || []),problem])
+    if (problem.field==='discountReason') row.expanded=true
   }
-  issuing.value = false
+  return showQuoteIssueProblems(problems)
 }
 
 function doDelete() {
@@ -826,7 +1226,6 @@ onMounted(async () => {
       if(source.code===200){fillForm(source.data);form.quoteNo='';form.revisionRef='';form.revisionNo=1;form.isHistorical=false;form.opportunityId=null;form.oppNo='';form.salesOwnerId=null;form.salesOwnerName='';status.value='DRAFT';rowVersion.value=null;form.validFrom=todayStr();form.validTo=addDays(form.validFrom,defaultValidDays());}
       else loadError.value={code:source.code,msg:source.msg}
     }
-    if(!form.lines.length)addLine()
     searchCustomers('')
     /* 新建页一进来就算一次：合计区显示 ¥0.00 也是后端返回的（不靠前端拼 0） */
     if(form.quoteType==='REPAIR')searchWorkOrders('')
@@ -842,12 +1241,20 @@ onMounted(async () => {
 
 <style scoped>
 .quote-editor .page-head h2{margin:0;font-size:26px}.quote-editor .page-head p{margin:5px 0 0;color:var(--c-muted);font-size:13px}.editor-actions,.batch-coef{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.editor-actions :deep(.el-button+.el-button){margin-left:0}.mb16{margin-bottom:16px}.quote-basic{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 20px}.quote-basic .span-two{grid-column:span 2}.quote-basic :deep(.el-form-item__label){font-size:12px;color:var(--c-muted)}.quote-basic :deep(.el-select){width:100%}.field-hint{font-size:11px;color:var(--c-muted);line-height:1.5;margin-top:5px;width:100%}.validity{display:flex;align-items:center;gap:8px;width:100%}.validity :deep(.el-date-editor){width:140px;flex:1;min-width:0}.card-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.quote-line-table{table-layout:fixed;width:100%;border-collapse:collapse;font-size:12px}.quote-line-table th{font-weight:500;color:var(--c-muted);background:var(--c-fill-2);font-size:11px;text-align:left}.quote-line-table td,.quote-line-table th{padding:10px 6px;border-bottom:1px solid var(--c-line);vertical-align:top}.quote-line-table :deep(.el-input-number),.quote-line-table :deep(.el-select),.quote-line-table :deep(.el-cascader){width:100%}.quote-line-table .num{text-align:right}.quote-line-table .row--error>td{box-shadow:inset 0 -1px var(--el-color-danger);background:var(--el-color-danger-light-9)}.quote-line-table td .el-button+.el-button{margin-left:6px}.apply-rate{overflow-wrap:anywhere}.lines-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:14px;font-size:12px}.more-fields{display:grid;grid-template-columns:1fr 1fr;gap:20px}.more-fields label{display:block;margin-bottom:6px;color:var(--c-muted)}.line-more{background:var(--c-fill-2)}.required{color:var(--el-color-danger)}.invalid-input :deep(.el-input__wrapper){box-shadow:0 0 0 1px var(--el-color-danger) inset}.quote-summary{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}.quote-summary span{display:block;font-size:12px;color:var(--c-muted);margin-bottom:10px}.quote-summary b{font-size:20px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.summary-total b{color:var(--c-primary)}.summary-foot>.field-hint{flex:1;width:auto}.summary-foot>.editor-actions{flex:none}.summary-foot{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-top:20px;padding-top:16px;border-top:1px solid var(--c-line)}.line-empty{text-align:center;padding:24px;color:var(--c-muted)}.quote-lines-scroll{overflow-x:auto}.is-stale{opacity:.55}
-@media(max-width:900px){.quote-basic{grid-template-columns:repeat(2,minmax(0,1fr))}.quote-line-table{min-width:760px}.quote-summary{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:900px){.quote-summary{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:760px){.quote-line-table{min-width:700px}}
 @media(max-width:600px){.quote-basic{grid-template-columns:1fr}.quote-basic .span-two{grid-column:auto}.quote-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.summary-foot{flex-wrap:wrap}.more-fields{grid-template-columns:1fr}}
 </style>
 <style scoped>
-.customer-column,.project-column{min-width:0}.validity-default{font-size:11px;font-weight:400;color:var(--c-muted);margin-left:6px}.quote-summary{padding:2px 0}.quote-editor .editor-actions{flex:none}.more-fields label{font-size:12px}.quote-line-table th{white-space:normal}.quote-line-table td>.field-hint{overflow-wrap:anywhere}
-@media(min-width:1000px){.quote-lines-scroll .quote-line-table{min-width:0}}
+.quote-basic .el-form-item { min-width:0; }
+.quote-contact-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 20px; }
+.quote-basic .quote-locked-input :deep(.el-input__wrapper) {
+  background:var(--el-disabled-bg-color);
+  box-shadow:0 0 0 1px var(--el-disabled-border-color) inset;
+}
+.quote-basic .quote-locked-input :deep(.el-input__inner) { color:var(--el-text-color-secondary); }
+.validity { max-width:440px; }
+.validity-default{font-size:11px;font-weight:400;color:var(--c-muted);margin-left:6px}.quote-summary{padding:2px 0}.quote-editor .editor-actions{flex:none}.more-fields label{font-size:12px}.quote-line-table th{white-space:normal}.quote-line-table td>.field-hint{overflow-wrap:anywhere}
 </style>
 <style scoped>
 .work-order-option{line-height:1.4;padding:5px 0;display:flex;flex-direction:column;gap:3px}.work-order-option small{font-size:11px;color:var(--c-muted)}
@@ -859,4 +1266,41 @@ onMounted(async () => {
 <style scoped>
 .opportunity-owner-row{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(110px,1fr);gap:12px}.opportunity-owner-row>.el-form-item{min-width:0}
 @media(max-width:600px){.opportunity-owner-row{grid-template-columns:1fr}}
+</style>
+
+<style scoped>
+.repair-line-table { min-width:830px; }
+.repair-readonly-value { display:inline-flex; align-items:center; min-height:24px; overflow-wrap:anywhere; }
+.repair-match-hint { color:var(--el-color-warning-dark-2); }
+.repair-locked-field :deep(.el-input__wrapper) { background:var(--el-disabled-bg-color); }
+.repair-locked-field :deep(.el-input__inner) { text-overflow:ellipsis; }
+.line-quantity-input {
+  box-sizing:border-box;
+  width:100%;
+  height:24px;
+  padding:0 6px;
+  appearance:textfield;
+  text-align:center;
+  font:inherit;
+  font-variant-numeric:tabular-nums;
+  color:var(--el-text-color-regular);
+  background:var(--el-fill-color-blank);
+  border:1px solid var(--el-border-color);
+  border-radius:var(--el-border-radius-base);
+}
+.line-quantity-input::-webkit-inner-spin-button,.line-quantity-input::-webkit-outer-spin-button { appearance:none; margin:0; }
+.line-quantity-input:focus { border-color:var(--el-color-primary); outline:0; }
+.line-quantity-readonly { display:inline-flex; align-items:center; min-height:24px; font-variant-numeric:tabular-nums; }
+.quote-line-table .line-action-cell { padding-inline:8px 14px; }
+.line-actions { display:flex; align-items:center; gap:6px; min-height:26px; white-space:nowrap; }
+.quote-line-table .line-actions .el-button.is-link { padding:0 3px; }
+.quote-line-table td .line-actions .el-button + .el-button { margin-left:0; }
+.line-actions .el-button--danger { color:var(--el-color-danger); }
+.batch-coef { margin-inline-start:auto; justify-content:flex-end; }
+.batch-coef .el-button + .el-button { margin-left:0; }
+.year-field--invalid :deep(.step-group) { border-color:var(--el-color-danger); }
+.year-field--invalid .field-hint { color:var(--el-color-danger); }
+.line-tax-rate { display:inline-flex; align-items:center; min-height:24px; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.line-tax :deep(.el-input__wrapper) { padding-inline:4px; }
+.invalid-input :deep(.el-select__wrapper) { box-shadow:0 0 0 1px var(--el-color-danger) inset; }
 </style>

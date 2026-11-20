@@ -8,3 +8,7 @@ export function opportunityMainQuote(quotes, opportunity) {
     || linked.find(quote => quote.quoteNo === opportunity.main_quote_no)
     || linked.sort((a, b) => a.quoteNo.localeCompare(b.quoteNo))[0]
 }
+
+export function nextOpportunityId(opportunities) {
+  return opportunities.reduce((highest, row) => Math.max(highest, Number(row.oppId) || 0), 1000000) + 1
+}

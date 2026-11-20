@@ -19,7 +19,7 @@ function templateText(template){
 export function quoteVersionChanges(before,after,enums={}){
  const changes=[]
  function add(section,item,left,right,format=text){if(json(left??null)===json(right??null))return;changes.push({id:`diff-${changes.length+1}`,section,item,before:format(left),after:format(right),kind:left==null||left===''?'新增':right==null||right===''?'删除':'修改'})}
- const basic=[['quoteType','报价类型'],['projectName','项目'],['customerName','客户'],['contactName','联系人'],['contactPhone','电话'],['salesOwnerName','销售负责人'],['workOrderNo','服务工单号'],['companyName','服务主体'],['validFrom','有效期开始'],['validTo','有效期结束'],['remark','报价备注'],['amountInclTaxFen','含税合计',money],['amountExclTaxFen','未税合计',money],['taxFen','税额合计',money]]
+ const basic=[['quoteType','报价类型'],['projectName','项目'],['customerName','客户'],['contactName','联系人'],['contactPhone','电话'],['salesOwnerName','报价负责人'],['workOrderNo','服务工单号'],['companyName','服务主体'],['validFrom','有效期开始'],['validTo','有效期结束'],['remark','报价备注'],['amountInclTaxFen','含税合计',money],['amountExclTaxFen','未税合计',money],['taxFen','税额合计',money]]
  for(const [key,name,format] of basic)add('基本信息',name,before[key],after[key],key==='quoteType'?value=>enums.quoteTypes?.find(type=>type.value===value)?.label||text(value):format)
  const left=new Map((before.lines||[]).map(line=>[line.lineNo,line])),right=new Map((after.lines||[]).map(line=>[line.lineNo,line]))
  for(const no of [...new Set([...left.keys(),...right.keys()])].sort((a,b)=>a-b)){

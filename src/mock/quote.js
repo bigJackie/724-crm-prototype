@@ -1,3 +1,5 @@
+import { defaultQuoteServiceYears, quoteOpportunityBasis, quantityDifferences, quoteLineReady, syncQuoteQuantities } from '../lib/quote/opportunity-basis.js'
+import { isQuoteAssignee } from './opportunity-pipeline.js'
 import { projectStage } from '../lib/opportunity/pipeline.js'
 import { nextId } from './engine.js'
 import {OPPORTUNITY_SIGNING, opportunityMainQuote} from './opportunity-transaction.js'
@@ -23,7 +25,7 @@ import {quoteVersionChanges,groupQuoteVersionChanges} from '../lib/quote/quote-d
 import { ROLE_LABEL, STAFF, demoStaff } from './constants.js'
 import { canCap } from '../permissions.js'
 import { getMesCustomer } from './mes-customer.js'
-import { getMesWorkOrder } from './mes-work-order.js'
+import { getMesWorkOrder, sameWorkOrderCustomer } from './mes-work-order.js'
 import { opportunities, leads, customerOwnerMap } from './data.js'
 import { opportunityInScope } from './api.js'
 import {
@@ -49,7 +51,7 @@ import {
   QUOTE_COMPANIES,
 } from './quote-data.js'
 import { quotePriceDb } from './quote-data.js'
-import { priceLine, computeLineAmount, summarizeLines, resolvePriceRow, taxSplit } from '../lib/quote/pricing.js'
+import { priceLine, computeLineAmount, deriveAgeBand, summarizeLines, resolvePriceRow, resolveRepairCodeRow, taxSplit } from '../lib/quote/pricing.js'
 import { bpToCoef, pctToBp, toSafeNumber, fenToYuan } from '../lib/quote/money.js'
 import { AppError } from '../lib/quote/errors.js'
 import { beijingTime } from '../date.js'
@@ -297,6 +299,8 @@ function priceOneLine(raw, lineNo, quoteType, asof, defaultTaxRateBp=QUOTE_DEFAU
     marketPriceSnapshotFen: p.market_price_snapshot_fen == null ? null : safeFen(p.market_price_snapshot_fen, `第 ${lineNo} 行 marketPriceSnapshotFen`),
     rateSnapshotE6: p.rate_snapshot_e6 == null ? null : safeFen(p.rate_snapshot_e6, `第 ${lineNo} 行 rateSnapshotE6`),
     serialNo: String(raw.serialNo || '').trim(),
+    ...(raw.repairMode && {repairMode:raw.repairMode}),
+    ...(raw.workOrderNo && {workOrderNo:raw.workOrderNo,workOrderSnapshot:clone(raw.workOrderSnapshot)}),
     faultSymptom: p.repair_code_row?.fault_symptom || '',
     repairLeadtime: p.repair_code_row ? [p.repair_code_row.work_days_min,p.repair_code_row.work_days_max].filter(Boolean).join('–') : '',
     modelName: QUOTE_MODELS.find(model => model.model_code === modelCode)?.model_name || modelCode,
@@ -389,12 +393,15 @@ function quoteInScope(q, me) {
   if (!q) return false
   if (!me) return false
   const uid = Number(me.userId)
+  const opportunity = linkedQuoteOpportunity(q)
+  if (opportunity?.service_company_id) return opportunityInScope(opportunity, me)
   if(['SALES','SALES_DIRECTOR'].includes(me.role)&&Number(quoteSalesOwner(q).id)===uid)return true
   switch (me.role) {
     case 'SUPER_ADMIN':
     case 'BOSS':
-    case 'BIZ_MANAGER':
       return true
+    case 'BIZ_MANAGER':
+      return opportunityInScope(opportunity, me)
     case 'SALES': {
       if (Number(q.createBy) === uid) return true
       if (!q.opportunityId) return false
@@ -418,14 +425,36 @@ function quoteKey(ref) {
 }
 function quoteRoot(ref){const key=quoteKey(ref);return quotes.find(q=>q.quoteNo===key.no&&Number(q.deleted)!==1)||null}
 function findQuote(ref){const q=quoteRoot(ref),key=quoteKey(ref);return q&&(!key.revision||key.revision===Number(q.revisionNo||1))?q:null}
+function linkedQuoteOpportunity(quote) {
+  return opportunities.find(row => !row.deleted && Number(row.oppId) === Number(quote.opportunityId))
+}
+function quoteLineInputs(raw) {
+  const {lineType,modelCode,quantity,serviceYears,levelCode,repairCode,coefficient,taxRateBp,discountReason,remark,repairMode,workOrderNo,serialNo,workOrderSnapshot} = raw
+  return {lineType,modelCode,quantity,serviceYears,levelCode,repairCode,coefficient,taxRateBp,discountReason,remark,repairMode,workOrderNo,serialNo,workOrderSnapshot}
+}
+function quoteChanges(quote, opportunity = linkedQuoteOpportunity(quote)) {
+  if (!opportunity?.service_company_id || opportunity.status !== 'OPEN') return null
+  const basis = quoteOpportunityBasis(opportunity)
+  const saved = quote.opportunityBasis
+  const quantities = quantityDifferences(basis.products, quote.lines)
+  const fields = ['companyId','projectName','customerCode','customerName','taxRateBp'].filter(key => basis[key] !== (saved || quote)[key])
+  return quantities.length || fields.length ? { quantities, fields } : null
+}
 function quoteSalesOwner(q){
-  const opp=opportunities.find(o=>Number(o.oppId)===Number(q.opportunityId))
+  if (Object.hasOwn(q, 'quoteOwnerId')) return {id:q.quoteOwnerId, name:q.quoteOwnerName || '—'}
+  const opp=linkedQuoteOpportunity(q)
   if(opp)return {id:opp.owner_user_id||null,name:staffOf(opp.owner_user_id)?.name||opp.ownerName||'未分配'}
   return {id:q.salesOwnerId||null,name:q.salesOwnerId?(q.salesOwnerName||staffOf(q.salesOwnerId)?.name||'-'):'-'}
 }
 function quoteView(q,historical=false){
   const data=clone(q);delete data.revisionHistory
-  const owner=historical&&q.opportunitySnapshot?{id:q.opportunitySnapshot.ownerId,name:q.opportunitySnapshot.ownerName}:quoteSalesOwner(q);data.salesOwnerId=owner.id;data.salesOwnerName=owner.name
+  const owner=historical&&q.opportunitySnapshot&&!Object.hasOwn(q,'quoteOwnerId')?{id:q.opportunitySnapshot.ownerId,name:q.opportunitySnapshot.ownerName}:quoteSalesOwner(q);data.salesOwnerId=owner.id;data.salesOwnerName=owner.name
+  data.quoteOwnerId = owner.id
+  data.quoteOwnerName = owner.name
+  data.opportunityChanges = quoteChanges(q)
+  const opportunity = linkedQuoteOpportunity(q)
+  data.commercialLocked = opportunity?.status === 'WIN'
+  data.requiresOpportunitySetup = Boolean(opportunity && (!opportunity.service_company_id || ![600,1300].includes(Number(opportunity.tax_rate_bp))))
   data.companyName=q.companySnapshot?.name_cn || QUOTE_COMPANIES.list.find(c=>c.id===q.companyId)?.name_cn || ''
   data.revisionNo=Number(q.revisionNo||1);data.revisionId=q.revisionId||`${q.quoteNo}:${data.revisionNo}`
   data.revisionRef=`${q.quoteNo}~v${data.revisionNo}`;data.isHistorical=historical
@@ -517,7 +546,7 @@ export function listQuoteOpportunities(){
   const me=operatorNow()
   if(!canCap(me.role,'quote.create')&&!canCap(me.role,'quote.edit'))return denyCap(me,'quote.create','选择报价关联商机')
   const rows = opportunities.filter(o => !o.deleted && !o.is_draft && o.status === 'OPEN'
-    && (me.role === 'ASSISTANT' || opportunityInScope(o, me))).flatMap(o => {
+    && ((me.role === 'ASSISTANT' && !o.service_company_id) || opportunityInScope(o, me))).flatMap(o => {
     const main = opportunityMainQuote(quotes, o)
     if (main && !quoteInScope(main, me)) return []
     return [{
@@ -1162,7 +1191,7 @@ export function compareQuoteVersions({fromRef,toRef}={}){
 }
 
 /** 草稿反复编辑不增修订；发出后改价追加草稿版，原版内容、金额与附页永久归档。 */
-export function createQuoteRevision(quoteNo,{reason,rowVersion,sourceRevisionRef}={}){
+export function createQuoteRevision(quoteNo,{reason,rowVersion,sourceRevisionRef,confirmRemovedModels=false}={}){
   const me=operatorNow()
   if(!canCap(me.role,'quote.revise'))return denyCap(me,'quote.revise','修订报价单')
   const q=findQuote(quoteNo)
@@ -1170,6 +1199,8 @@ export function createQuoteRevision(quoteNo,{reason,rowVersion,sourceRevisionRef
   if(!quoteInScope(q,me))return denyOutOfScope()
   const bindingError = quoteBindingError(q, me)
   if (bindingError) return bindingError
+  const opportunity = linkedQuoteOpportunity(q)
+  const basis = opportunity.service_company_id ? quoteOpportunityBasis(opportunity) : null
   const source = sourceRevisionRef && q.revisionHistory?.find(item => quoteKey(sourceRevisionRef).no === q.quoteNo && quoteKey(sourceRevisionRef).revision === item.revisionNo)
   if (source && source.quoteType !== q.quoteType) return invalid('历史版本的报价类型与当前主单不同')
   if (sourceRevisionRef && (!source || !source.issuedAt)) return invalid('请选择本报价单已发出的历史修订')
@@ -1179,9 +1210,29 @@ export function createQuoteRevision(quoteNo,{reason,rowVersion,sourceRevisionRef
   if(Number(rowVersion)!==Number(q.rowVersion))return fail(new AppError('Q-2002','报价单已变化，请刷新后重试'))
   const text=String(reason||'').trim()
   if(text.length<2)return invalid('修订原因至少 2 个字')
-  let lines,totals,needsPricingRefresh=false
-  if (!source) try {const priced=q.lines.map((line,index)=>priceOneLine(line,index+1,q.quoteType,priceNow(),q.taxRateBp));lines=priced.map(item=>item.line);totals=summarize(priced,q.taxRateBp)}
-  catch(error){if(!(error instanceof AppError))throw error;lines=clone(q.lines);totals={};needsPricingRefresh=true}
+  if (basis && !source && !confirmRemovedModels) {
+    const models = new Set(basis.products.map(product => product.model))
+    if (q.lines.some(line => !models.has(line.modelCode) && (line.repairCode || line.levelCode || line.workOrderNo || line.remark))) {
+      return {...invalid('新修订将移除商机已经删除的型号，请确认后继续'),confirmQuoteChange:true}
+    }
+  }
+  let lines, totals, needsPricingRefresh=false
+  const inputs = basis ? syncQuoteQuantities(basis.products, q.lines, (modelCode, quantity) => ({
+    modelCode, quantity, lineType:q.quoteType === 'REPAIR' ? 'REPAIR_ITEM' : 'MAINT_SERVICE', coefficient:defaultCoefficient(),
+    ...(q.quoteType==='MAINT' && {serviceYears:defaultQuoteServiceYears(QUOTE_AGE_BANDS)}),
+  }), {dropRemoved:true}) : q.lines
+  if (!source) try {
+    const tax = basis?.taxRateBp ?? q.taxRateBp
+    const priced = inputs.map((line,index) => basis && !quoteLineReady(line,q.quoteType)
+      ? {line:{...quoteLineInputs(line),lineNo:index+1,taxRateBp:tax}}
+      : priceOneLine(basis ? {...line,taxRateBp:tax} : line,index+1,q.quoteType,priceNow(),tax))
+    lines=priced.map(item=>item.line)
+    totals=summarize(priced.filter(item=>item.line.lineAmountFen != null),tax)
+    needsPricingRefresh=Boolean(basis && (lines.some(line=>!quoteLineReady(line,q.quoteType)) || quantityDifferences(basis.products,lines).length))
+  } catch(error) {
+    if (!(error instanceof AppError)) throw error
+    lines=basis ? inputs.map(quoteLineInputs) : clone(inputs);totals=basis ? summarize([],basis.taxRateBp) : {};needsPricingRefresh=true
+  }
   const previous=quoteView(q);delete previous.isHistorical
   q.revisionHistory=[...(q.revisionHistory||[]),previous]
   q.revisionNo=Number(q.revisionNo||1)+1;q.revisionId=`${q.quoteNo}:${q.revisionNo}`
@@ -1193,7 +1244,7 @@ export function createQuoteRevision(quoteNo,{reason,rowVersion,sourceRevisionRef
   delete q.restoredFromRevision
   if (source) {
     const snapshot = clone(source)
-    const fields = ['quoteType','customerCode','customerName','projectName','contactName','contactPhone','companyId','companySnapshot','appendixSnapshot','workOrderNo','workOrderSnapshot','taxRateBp','taxRatesBp','lines','remark','amountInclTaxFen','amountExclTaxFen','taxFen','standardAmountTotalFen','minCoefficientBp','minCoefficientLineNo']
+    const fields = ['quoteType','customerCode','customerName','projectName','contactName','contactPhone','companyId','companySnapshot','appendixSnapshot','workOrderNo','workOrderSnapshot','taxRateBp','taxRatesBp','lines','remark','amountInclTaxFen','amountExclTaxFen','taxFen','standardAmountTotalFen','minCoefficientBp','minCoefficientLineNo','opportunityBasis']
     for (const field of fields) {
       delete q[field]
       if (Object.hasOwn(snapshot, field)) q[field] = snapshot[field]
@@ -1202,6 +1253,12 @@ export function createQuoteRevision(quoteNo,{reason,rowVersion,sourceRevisionRef
   } else {
     const currentCompany = QUOTE_COMPANIES.list.find(item => item.id === q.companyId && item.enabled !== false)
     q.companyId = currentCompany?.id || QUOTE_COMPANIES.defaultId
+    if (basis) {
+      const {products, ...fields} = basis
+      Object.assign(q,fields,{opportunityBasis:basis})
+      const customer=fields.customerCode && getMesCustomer(fields.customerCode).data
+      if (customer) Object.assign(q,{contactName:customer.contactName || '',contactPhone:customer.contactPhone || ''})
+    }
   }
   q.validFrom = todayStr()
   q.validTo = addDays(q.validFrom, VALID_DAYS_BY_TYPE[q.quoteType])
@@ -1248,6 +1305,14 @@ function registerMainQuote(opportunity, quote, operator) {
  * ★ 金额、状态、单号、创建人一律后端生成：payload 里同名字段**不认**。
  */
 export function saveQuote(payload) {
+  return persistQuote(payload)
+}
+
+export function issueEditedQuote(payload) {
+  return persistQuote(payload,true)
+}
+
+function persistQuote(payload, issue = false) {
   const d = clone(payload || {})
   const me = operatorNow()
   const quoteNo = String(d.quoteNo || '').trim()
@@ -1283,6 +1348,26 @@ export function saveQuote(payload) {
     }
   }
 
+  // 报价须绑定正式商机，已有绑定不可更换或清空。
+  const hasOppKey='opportunityId' in d || 'opportunity_id' in d
+  const rawOpp=hasOppKey?pick(d,'opportunityId','opportunity_id'):cur?.opportunityId
+  const opportunityId=rawOpp==null||rawOpp===''?null:Number(rawOpp)
+  if(cur?.opportunityId && Number(cur.opportunityId)!==opportunityId)return invalid('报价已绑定商机，不可更换或清空')
+  if(rawOpp!=null&&rawOpp!==''&&(!Number.isSafeInteger(opportunityId)||opportunityId<=0))return invalid('关联商机编号无效')
+  const linkedOpp=opportunityId?opportunities.find(o=>Number(o.oppId)===opportunityId&&!o.deleted):null
+  if (!linkedOpp || linkedOpp.is_draft) return { ...invalid('请先关联正式商机'), field: 'opportunityId' }
+  if (linkedOpp.status !== 'OPEN') return invalid('仅进行中的商机可以继续报价')
+  if ((linkedOpp.service_company_id || me.role !== 'ASSISTANT') && !opportunityInScope(linkedOpp, me)) return denyOutOfScope()
+  const main = opportunityMainQuote(quotes, linkedOpp)
+  if (main && main !== cur) {
+    if (!quoteInScope(main, me)) return denyOutOfScope()
+    return { ...invalid('该商机已有报价主单，请在主单上继续操作'), existingQuoteRef: quoteView(main).revisionRef }
+  }
+  const basis = linkedOpp.service_company_id ? quoteOpportunityBasis(linkedOpp) : null
+  if ((d.enforceOpportunityBasis || basis) && (!basis || ![600,1300].includes(Number(linkedOpp.tax_rate_bp)))) {
+    return invalid('请先在商机补齐服务主体和 6% 或 13% 税率')
+  }
+
   /* —— 客户：**编码选填，名称必填** ——
      口径（team-lead 裁决）：客户档案是「赢单转客户」才产生的，而报价发生在商机阶段，
      报价必然早于建档。把编码做成必填，等于逼人先造一个客户档案才能报价，顺序是反的。
@@ -1293,11 +1378,11 @@ export function saveQuote(payload) {
          否则「只改数量」这种更新会因为「客户名没了」被拦下，属误伤 */
   const hasCustomerKey = 'customerCode' in d || 'customer_code' in d
     || 'customerName' in d || 'customer_name' in d
-  const rawCode = String(pick(d, 'customerCode', 'customer_code') || '').trim()
+  const rawCode = String(basis ? basis.customerCode : pick(d, 'customerCode', 'customer_code') || '').trim()
   let customerCode = ''
   let customerName = ''
   let archive = null
-  if (!hasCustomerKey && cur) {
+  if (!basis && !hasCustomerKey && cur) {
     customerCode = String(cur.customerCode || '')
     customerName = String(cur.customerName || '')
   } else if (rawCode) {
@@ -1306,29 +1391,14 @@ export function saveQuote(payload) {
     if (Number(cust.data.valid) !== 1) return fail(new AppError('Q-4003', rawCode))
     archive = cust.data
     customerCode = archive.customerCode
-    customerName = archive.customerName
+    customerName = basis?.customerName || archive.customerName
   } else {
-    customerName = String(pick(d, 'customerName', 'customer_name') || '').trim()
-    if (customerName.length < 2) {
+    customerName = String(basis ? basis.customerName : pick(d, 'customerName', 'customer_name') || '').trim()
+    if (customerName.length < (basis ? 1 : 2)) {
       return invalid(`客户名称必填（至少 2 个字）；也可改传 customerCode 从客户档案带出。收到 ${JSON.stringify(customerName)}`)
     }
   }
 
-  // 报价须绑定正式商机，已有绑定不可更换或清空。
-  const hasOppKey='opportunityId' in d || 'opportunity_id' in d
-  const rawOpp=hasOppKey?pick(d,'opportunityId','opportunity_id'):cur?.opportunityId
-  const opportunityId=rawOpp==null||rawOpp===''?null:Number(rawOpp)
-  if(cur?.opportunityId && Number(cur.opportunityId)!==opportunityId)return invalid('报价已绑定商机，不可更换或清空')
-  if(rawOpp!=null&&rawOpp!==''&&(!Number.isSafeInteger(opportunityId)||opportunityId<=0))return invalid('关联商机编号无效')
-  const linkedOpp=opportunityId?opportunities.find(o=>Number(o.oppId)===opportunityId&&!o.deleted):null
-  if (!linkedOpp || linkedOpp.is_draft) return { ...invalid('请先关联正式商机'), field: 'opportunityId' }
-  if (linkedOpp.status !== 'OPEN') return invalid('仅进行中的商机可以继续报价')
-  if (me.role !== 'ASSISTANT' && !opportunityInScope(linkedOpp, me)) return denyOutOfScope()
-  const main = opportunityMainQuote(quotes, linkedOpp)
-  if (main && main !== cur) {
-    if (!quoteInScope(main, me)) return denyOutOfScope()
-    return { ...invalid('该商机已有报价主单，请在主单上继续操作'), existingQuoteRef: quoteView(main).revisionRef }
-  }
   const oppNo=linkedOpp?.opp_no || ''
   const sourceLead=leads.find(lead=>Number(lead.leadId)===Number(linkedOpp?.lead_id))
   const owner=customerOwnerMap[customerCode]
@@ -1340,8 +1410,12 @@ export function saveQuote(payload) {
     boundAt:now(),boundBy:me.userId
   }:null)
 
-  const salesOwnerId = linkedOpp.owner_user_id || null
-  const salesOwnerName = staffOf(salesOwnerId)?.name || linkedOpp.ownerName || '未分配'
+  const defaultAssignee = [staffOf(linkedOpp.business_owner_id), staffOf(me.userId)].find(person => isQuoteAssignee(linkedOpp, person))
+  if (basis && d.quoteOwnerId != null && d.quoteOwnerId !== '' && (!Number.isSafeInteger(Number(d.quoteOwnerId)) || Number(d.quoteOwnerId)<1)) return {...invalid('报价负责人无效'),field:'quoteOwnerId'}
+  const quoteOwnerId = basis ? (Object.hasOwn(d,'quoteOwnerId') ? Number(d.quoteOwnerId) || null : cur ? quoteSalesOwner(cur).id : defaultAssignee?.userId ?? null) : null
+  if (basis && !isQuoteAssignee(linkedOpp,staffOf(quoteOwnerId))) return {...invalid('请选择有权经办此商机的报价负责人'),field:'quoteOwnerId'}
+  const salesOwnerId = basis ? quoteOwnerId : linkedOpp.owner_user_id || null
+  const salesOwnerName = staffOf(salesOwnerId)?.name || (basis ? '—' : linkedOpp.ownerName || '未分配')
 
   /* 单据类型：新建必须给；更新不给就沿用库里的 —— 后面「行类型与单据类型配对」要用它，
      所以必须在取价之前定好，不能等落库时再兜。 */
@@ -1354,9 +1428,9 @@ export function saveQuote(payload) {
   if (expectedType && quoteType !== expectedType) return invalid('报价类型须与商机项目类别一致')
   if (!quoteType) return invalid(`quoteType 必须是 ${QUOTE_TYPES.map((t) => t.value).join('/')}`)
 
-  const taxRateBp = d.taxRateBp === undefined || d.taxRateBp === null || d.taxRateBp === ''
+  const taxRateBp = basis?.taxRateBp ?? (d.taxRateBp === undefined || d.taxRateBp === null || d.taxRateBp === ''
     ? QUOTE_DEFAULT_TAX_RATE_BP
-    : Number(d.taxRateBp)
+    : Number(d.taxRateBp))
   if (!Number.isInteger(taxRateBp) || taxRateBp < 0 || taxRateBp > 10000) {
     return invalid(`taxRateBp 必须是 0–10000 的整数（基点），收到 ${JSON.stringify(d.taxRateBp)}`)
   }
@@ -1366,8 +1440,58 @@ export function saveQuote(payload) {
   if (validTo < validFrom) return invalid(`validTo（${validTo}）不能早于 validFrom（${validFrom}）`)
 
   // —— 取价 + 算价：整单在这里一次算完，任何一行取不到价就整单失败（不留半张单） ——
-  const rawLines = d.lines === undefined || d.lines === null ? [] : d.lines
+  let rawLines = d.lines === undefined || d.lines === null ? [] : d.lines
   if (!Array.isArray(rawLines)) return invalid('lines 必须是数组')
+  if (issue) {
+    const validation = validateQuoteIssue({...d,opportunityId,quoteOwnerId,quoteType,taxRateBp,lines:rawLines})
+    if (validation.code!==200) return validation
+  }
+
+  if (basis) {
+    const allowedModels = new Set(basis.products.map(item => item.model))
+    const usedWorkOrders = new Set()
+    const normalized = []
+    for (const [index, raw] of rawLines.entries()) {
+      const modelCode = String(raw?.modelCode || '').trim().toUpperCase()
+      const quantity = Number(raw?.quantity)
+      const badLine = msg => ({ ...invalid(msg), lineNo:index+1 })
+      if (!allowedModels.has(modelCode)) return badLine('请选择商机需求中的型号')
+      if (!Number.isSafeInteger(quantity) || quantity < 1) return badLine('数量须为正整数')
+      const line = {...quoteLineInputs(raw),modelCode,quantity,taxRateBp}
+      if (quoteType !== 'REPAIR') {
+        for (const field of ['repairMode','workOrderNo','workOrderSnapshot','serialNo']) delete line[field]
+      } else {
+        line.serialNo = ''
+        line.workOrderNo = String(raw.workOrderNo || '').trim().toUpperCase()
+        if (line.workOrderNo) {
+          line.repairMode='ORDER'
+          const found = getMesWorkOrder(line.workOrderNo)
+          if (found.code !== 200) return badLine(found.msg)
+          const order = found.data
+          const customerMatches = sameWorkOrderCustomer(order,customerCode,customerName)
+          if (quantity !== 1 || modelCode !== order.modelCode || !customerMatches) return badLine('工单须与当前客户和型号一致，数量为 1')
+          if (usedWorkOrders.has(line.workOrderNo)) return badLine('同一工单只能关联一条明细')
+          if (!order.repairCode) return badLine('该工单没有有效的单一报价代码，请先补工单或维修代码配置')
+          try {
+            resolveRepairCodeRow(quotePriceDb(),{repairCode:order.repairCode,modelCode,asof:priceNow()})
+          } catch (error) {
+            if (!(error instanceof AppError)) throw error
+            return badLine('工单的报价代码未生效或已停用，请先补工单或维修代码配置')
+          }
+          usedWorkOrders.add(line.workOrderNo)
+          Object.assign(line,{repairCode:order.repairCode,serialNo:order.serialNo || '',workOrderSnapshot:order})
+        } else {
+          line.repairMode='CODE'
+          delete line.workOrderSnapshot
+        }
+      }
+      normalized.push(line)
+    }
+    rawLines = syncQuoteQuantities(basis.products,normalized,(modelCode,quantity) => ({
+      modelCode,quantity,lineType:quoteType === 'REPAIR' ? 'REPAIR_ITEM' : 'MAINT_SERVICE',taxRateBp,coefficient:defaultCoefficient(),
+      ...(quoteType==='MAINT' && {serviceYears:defaultQuoteServiceYears(QUOTE_AGE_BANDS)}),
+    }))
+  }
 
   /* 改折扣的权限闸门放在取价之前：没有 quote.price 的角色只要有一行系数 ≠ 100 就整单拒。
      助理能建单、能录明细，但只能按原价 —— 否则他能造一张低价单让销售发出。
@@ -1384,9 +1508,11 @@ export function saveQuote(payload) {
   let lines
   let totals
   try {
-    const priced = rawLines.map((raw, i) => priceOneLine(clone(raw || {}), i + 1, quoteType, asof,taxRateBp))
+    const priced = rawLines.map((raw, i) => basis && !quoteLineReady(raw,quoteType)
+      ? {line:{...raw,lineNo:i+1}}
+      : priceOneLine(clone(raw || {}), i + 1, quoteType, asof,taxRateBp))
     lines = priced.map((p) => p.line)
-    totals = summarize(priced, taxRateBp)
+    totals = summarize(priced.filter(item=>item.line.lineAmountFen != null), taxRateBp)
   } catch (e) {
     // 分类错误的异常 → 带 bizCode 的响应；非业务异常继续抛，不吞
     if (e instanceof AppError) return fail(e)
@@ -1397,10 +1523,10 @@ export function saveQuote(payload) {
      就留空 —— 不拿客户名去猜联系人） */
   const contactName = String(pick(d, 'contactName', 'contact_name') || (archive && archive.contactName) || '').trim()
   const contactPhone = String(pick(d, 'contactPhone', 'contact_phone') || (archive && archive.contactPhone) || '').trim()
-  const projectName = String(d.projectName ?? cur?.projectName ?? '').trim()
+  const projectName = String(basis?.projectName ?? d.projectName ?? cur?.projectName ?? '').trim()
   if ('projectName' in d && !projectName) return invalid('项目名称必填')
   if (contactPhone && !/^[0-9-]{7,20}$/.test(contactPhone)) return invalid('电话须为 7–20 位数字或横线')
-  const workOrderNo = quoteType==='REPAIR'?String(d.workOrderNo ?? cur?.workOrderNo ?? '').trim():''
+  const workOrderNo = !basis && quoteType==='REPAIR'?String(d.workOrderNo ?? cur?.workOrderNo ?? '').trim():''
   let workOrderSnapshot=null
   if(workOrderNo){
     const result=getMesWorkOrder(workOrderNo)
@@ -1410,9 +1536,10 @@ export function saveQuote(payload) {
     if(customerCode&&workOrderSnapshot.customerCode&&customerCode!==workOrderSnapshot.customerCode)return {...invalid('工单客户与报价客户不一致，请重新选择工单'),field:'workOrderNo'}
   }
   const remark = String(d.remark || '').trim()
-  const companyId = String(pick(d, 'companyId', 'company_id') || (cur && cur.companyId) || QUOTE_COMPANIES.defaultId || '')
+  const companyId = String(basis?.companyId || pick(d, 'companyId', 'company_id') || (cur && cur.companyId) || QUOTE_COMPANIES.defaultId || '')
   const company = QUOTE_COMPANIES.list.find((x) => x.id === companyId && x.enabled !== false)
   if (!company) return invalid(`请选择有效服务主体：${companyId || '未选择'}`)
+  if (issue && !(Number(totals.amountInclTaxFen)>0)) return issueProblemsResult([{field:'amount',msg:'含税合计须大于 0 元'}])
 
   if (isCreate) {
     const no = nextQuoteNo()
@@ -1431,6 +1558,7 @@ export function saveQuote(payload) {
       companyId,
       opportunityId,
       oppNo, opportunitySnapshot, salesOwnerId, salesOwnerName,
+      ...(basis && {opportunityBasis:basis, quoteOwnerId, quoteOwnerName:salesOwnerName}),
       contactName,
       contactPhone,
       projectName, workOrderNo, workOrderSnapshot,
@@ -1451,11 +1579,16 @@ export function saveQuote(payload) {
     }
     quotes.unshift(rec)
     registerMainQuote(linkedOpp, rec, me)
+    if (issue) {
+      freezeIssuedQuote(rec,me)
+      return {code:200,msg:`已发出 ${no}`,data:quoteView(rec)}
+    }
     return { code: 200, msg: `已创建 ${no}`, data: quoteView(rec) }
   }
 
   // —— 更新（cur 已在前置校验里取到且确认是草稿）——
   const q = cur
+  if (basis) Object.assign(q,{opportunityBasis:basis,quoteOwnerId,quoteOwnerName:salesOwnerName})
   q.opportunitySnapshot=opportunitySnapshot
   q.salesOwnerId=salesOwnerId
   q.salesOwnerName=salesOwnerName
@@ -1516,6 +1649,10 @@ export function saveQuote(payload) {
   q.updateByName = me.name
   delete q.needsPricingRefresh
   registerMainQuote(linkedOpp, q, me)
+  if (issue) {
+    freezeIssuedQuote(q,me)
+    return {code:200,msg:`已发出 ${q.quoteNo}`,data:quoteView(q)}
+  }
   const saved = quoteView(q)
   // 提示挂在响应上，不落库：它描述的是「这一次保存发生了什么」，不是单据属性
   if (priceChangeNotice) saved.priceChangeNotice = priceChangeNotice
@@ -1523,11 +1660,130 @@ export function saveQuote(payload) {
 }
 
 /** 发出：DRAFT → ISSUED。校验至少有 1 行明细且金额非零（空单不许发给客户） */
-export function issueQuote(quoteNo) {
+function collectQuoteIssueProblems(input, { basis, me, reprice = false } = {}) {
+  const problems = []
+  const add = (field,msg,lineNo) => problems.push({field,msg,...(lineNo && {lineNo})})
+  const lines = Array.isArray(input.lines) ? input.lines : []
+  if (!lines.length) add('lines','请至少添加一条报价明细')
+  if (basis && lines.length) {
+    for (const difference of quantityDifferences(basis.products,lines.filter(Boolean))) {
+      add('quantity',`${difference.model}：商机需求 ${difference.requested} 台，报价明细 ${difference.quoted} 台`)
+    }
+  }
+  const asof = priceNow()
+  const orderRows = new Map()
+  let amount = 0
+  lines.forEach((line,index) => {
+    const no = index + 1
+    const rowIssue = (field,msg) => add(field,msg,no)
+    if (!line || typeof line!=='object') return rowIssue('lines','明细为空')
+    const start = problems.length
+    let pricingLine = line
+    const quantity = Number(line.quantity)
+    if (!line.modelCode && (basis || input.quoteType!=='REPAIR')) rowIssue('modelCode','请选择型号')
+    if (!Number.isSafeInteger(quantity) || quantity < 1) rowIssue('quantity','数量须为正整数')
+    if (basis && line.modelCode && !basis.products.some(item=>item.model===line.modelCode)) rowIssue('modelCode','该型号已不在商机需求中')
+    const coefficient = lineCoefficient(line)
+    if (!Number.isFinite(coefficient) || coefficient<COEF_MIN || coefficient>COEF_MAX) {
+      rowIssue('coefficient',`系数须为 ${COEF_MIN}%–${COEF_MAX}%`)
+    } else if (coefficient<50) {
+      rowIssue('coefficient','系数低于 50%，需走特批，系统内无法直接发出')
+    }
+    if (coefficient<100 && String(line.discountReason||'').trim().length<2) rowIssue('discountReason','请填写议价理由（至少 2 个字）')
+    if (reprice && !canCap(me.role,'quote.price') && coefficient!==defaultCoefficient()) rowIssue('coefficient','当前账号无权调整报价系数')
+    if (reprice && !basis && line.taxRateBp!==undefined && (line.taxRateBp===null || line.taxRateBp==='' || !Number.isInteger(Number(line.taxRateBp)) || Number(line.taxRateBp)<0 || Number(line.taxRateBp)>10000)) {
+      rowIssue('taxRateBp','税率须为 0%–100%，最多保留两位小数')
+    }
+    if (input.quoteType==='REPAIR') {
+      let repairCode = String(line.repairCode||'').trim()
+      const orderNo = String(line.workOrderNo||'').trim().toUpperCase()
+      if (basis && orderNo) {
+        const entries = orderRows.get(orderNo) || []
+        entries.push(no)
+        orderRows.set(orderNo,entries)
+        const found = getMesWorkOrder(orderNo)
+        if (found.code!==200) rowIssue('workOrderNo',found.msg)
+        else {
+          const order = found.data
+          if (!sameWorkOrderCustomer(order,basis.customerCode,basis.customerName)) rowIssue('workOrderNo','所选工单与商机客户不一致')
+          if (order.modelCode!==line.modelCode) rowIssue('workOrderNo','所选工单与本行型号不一致')
+          if (quantity!==1) rowIssue('quantity','按工单报价时数量须为 1 台')
+          const serialNo = String(order.serialNo || '').trim()
+          if ((!reprice || line.serialNo != null) && String(line.serialNo || '').trim()!==serialNo) rowIssue('serialNo','工单序列号（SN）不一致，请重新选择工单')
+          if (!order.repairCode) rowIssue('repairCode','该工单缺少报价代码，请重新选择工单')
+          else {
+            if ((!reprice || line.repairCode != null) && repairCode!==order.repairCode) rowIssue('repairCode','未带出正确的报价代码，请重新选择工单')
+            repairCode = order.repairCode
+            pricingLine = {...line,repairCode,serialNo}
+          }
+        }
+      } else if (!repairCode) rowIssue('repairCode','请选择维修报价代码')
+      if (repairCode && line.modelCode && !input.restoredFromRevision) {
+        try { resolveRepairCodeRow(quotePriceDb(),{repairCode,modelCode:line.modelCode,asof}) }
+        catch (error) {
+          if (!(error instanceof AppError)) throw error
+          rowIssue('repairCode','维修报价代码未生效、已停用或不适用该型号，请检查报价配置')
+        }
+      }
+    } else if (input.quoteType==='MAINT' && !input.restoredFromRevision) {
+      if (!line.levelCode) rowIssue('levelCode','请选择服务档位')
+      try { deriveAgeBand(Number(line.serviceYears),QUOTE_AGE_BANDS) }
+      catch (error) {
+        if (!(error instanceof AppError)) throw error
+        rowIssue('serviceYears','使用年限不在配置区间内')
+      }
+    }
+    if (reprice && problems.length===start) {
+      try {
+        const pricedInput = basis ? {...pricingLine,taxRateBp:basis.taxRateBp} : pricingLine
+        amount += priceOneLine(pricedInput,no,input.quoteType,asof,input.taxRateBp).line.lineAmountFen
+      }
+      catch (error) {
+        if (!(error instanceof AppError)) throw error
+        const failure = fail(error)
+        rowIssue(failure.field || 'pricing',failure.msg.replace(new RegExp(`第 ${no} 行[：:] *`),''))
+      }
+    }
+  })
+  for (const [orderNo, entries] of orderRows) {
+    if (entries.length<2) continue
+    entries.forEach(no=>add('workOrderNo',`工单 ${orderNo} 重复关联，同一工单只能使用一次`,no))
+  }
+  if (!problems.length && !(Number(reprice ? amount : input.amountInclTaxFen)>0)) add('amount','含税合计须大于 0 元')
+  return problems
+}
+
+function issueProblemsResult(problems) {
+  if (!problems.length) return {code:200}
+  const first=problems[0]
+  return {...fail(new AppError('Q-2004',first.msg)),...first,issues:problems}
+}
+
+export function validateQuoteIssue(input) {
   const me = operatorNow()
   if (!canCap(me.role, 'quote.issue')) return denyCap(me, 'quote.issue', '发出报价单')
-  const q = findQuote(quoteNo)
-  if (!q) return missingQuote(quoteNo)
+  if (typeof input !== 'string') {
+    if (!input || typeof input!=='object') return invalid('请提供要发出的报价')
+    const opportunity = opportunities.find(row=>!row.deleted && Number(row.oppId)===Number(input.opportunityId))
+    if (opportunity && !opportunityInScope(opportunity,me) && (opportunity.service_company_id || me.role!=='ASSISTANT')) return denyOutOfScope()
+    const basis = opportunity?.service_company_id ? quoteOpportunityBasis(opportunity) : null
+    const problems = []
+    if (!opportunity || opportunity.is_draft || opportunity.status!=='OPEN') problems.push({field:'opportunityId',msg:'请选择进行中的正式商机'})
+    if (opportunity && (!basis || ![600,1300].includes(Number(opportunity.tax_rate_bp))) && input.enforceOpportunityBasis) {
+      problems.push({field:'companyId',msg:'请先在商机补齐服务主体，并确认税率为 6% 或 13%'})
+    } else if (basis && !QUOTE_COMPANIES.list.some(company=>company.id===basis.companyId && company.enabled!==false)) {
+      problems.push({field:'companyId',msg:'商机的服务主体已停用或不存在，请回商机更新'})
+    }
+    if (basis && !isQuoteAssignee(opportunity,staffOf(input.quoteOwnerId))) problems.push({field:'quoteOwnerId',msg:'请选择有权经办此商机的报价负责人'})
+    if (input.contactPhone && !/^[0-9-]{7,20}$/.test(input.contactPhone)) problems.push({field:'contactPhone',msg:'电话须为 7–20 位数字或横线'})
+    if ('validFrom' in input || 'validTo' in input) {
+      if (!input.validFrom || !input.validTo) problems.push({field:'validTo',msg:'请选择报价的开始日期和结束日期'})
+      else if (input.validTo<input.validFrom) problems.push({field:'validTo',msg:'报价结束日期不能早于开始日期'})
+    }
+    return issueProblemsResult([...problems,...collectQuoteIssueProblems(input,{basis,me,reprice:true})])
+  }
+  const q = findQuote(input)
+  if (!q) return missingQuote(input)
   if (!quoteInScope(q, me)) return denyOutOfScope()
 
   const bindingError = quoteBindingError(q, me)
@@ -1541,22 +1797,33 @@ export function issueQuote(quoteNo) {
     if (e instanceof AppError) return fail(e)
     throw e
   }
-  if(q.needsPricingRefresh)return invalid('价格配置已有变化，请先编辑并保存本修订版明细后发出')
-  if (!q.lines || q.lines.length < 1) {
-    return fail(new AppError('Q-2004', `报价单 ${q.quoteNo} 没有明细行，不能发出`))
+  const opportunity = linkedQuoteOpportunity(q)
+  const basis = opportunity.service_company_id ? quoteOpportunityBasis(opportunity) : null
+  const problems = []
+  if (basis) {
+    if (![600,1300].includes(Number(opportunity.tax_rate_bp))) problems.push({field:'taxRateBp',msg:'请先在商机补齐 6% 或 13% 税率'})
+    if (!isQuoteAssignee(opportunity,staffOf(q.quoteOwnerId))) problems.push({field:'quoteOwnerId',msg:'请选择有权经办此商机的报价负责人'})
+    const differences = quoteChanges(q,opportunity)
+    if (differences?.fields.length) problems.push({field:'opportunityId',msg:'商机基础资料已变更，请打开报价编辑页同步'})
   }
-  if (!(Number(q.amountInclTaxFen) > 0)) {
-    return fail(new AppError('Q-2004', `报价单 ${q.quoteNo} 合计金额为 ${q.amountInclTaxFen} 分，不能发出`))
-  }
-  const specialDiscount = (q.lines || []).find((line) => Number(line.coefficient) < 50)
-  if (specialDiscount) {
-    return fail(new AppError('Q-2004', `第 ${specialDiscount.lineNo} 行折扣低于 50%，需走特批，系统内不能直接发出`))
-  }
+  const lineProblems = collectQuoteIssueProblems(q,{basis})
+  if (q.needsPricingRefresh && !lineProblems.some(problem=>problem.lineNo)) problems.push({field:'pricing',msg:'请编辑并重新保存本修订版明细后再发出'})
+  return issueProblemsResult([...problems,...lineProblems])
+}
 
+export function issueQuote(quoteNo) {
+  const validation = validateQuoteIssue(quoteNo)
+  if (validation.code!==200) return validation
+  const q = findQuote(quoteNo)
+  const me = operatorNow()
+  freezeIssuedQuote(q,me)
+  return { code: 200, msg: `已发出 ${q.quoteNo}`, data: { quoteNo: q.quoteNo, status: q.status, issuedAt: q.issuedAt } }
+}
+
+function freezeIssuedQuote(q,me) {
   setQuoteStatus(q, 'ISSUED', me)
   if (!q.restoredFromRevision) q.appendixSnapshot = { serviceAppendix: QUOTE_SERVICE_CONTENT.map(group => serviceTemplate(group, QUOTE_SERVICE_LEVELS.find(level => level.code === group.levelCode)?.name)), inspectionTemplate: inspectionTemplate(QUOTE_POLICY.inspection_template, QUOTE_INSPECTION_STANDARD), inspectionStandard: clone(QUOTE_INSPECTION_STANDARD) }
   if (!q.restoredFromRevision) q.companySnapshot = clone(QUOTE_COMPANIES.list.find((x) => x.id === q.companyId) || QUOTE_COMPANIES.list.find((x) => x.id === QUOTE_COMPANIES.defaultId) || {})
-  return { code: 200, msg: `已发出 ${q.quoteNo}`, data: { quoteNo: q.quoteNo, status: q.status, issuedAt: q.issuedAt } }
 }
 
 /**
@@ -1576,6 +1843,7 @@ function moveQuote(quoteNo, opts) {
   if (!q) return missingQuote(quoteNo)
 
   if (!quoteInScope(q,me)) return denyOutOfScope()
+  if (opts.to !== 'CONTRACTED' && linkedQuoteOpportunity(q)?.status === 'WIN') return invalid('关联商机已签约，报价已锁定')
   // 状态先判：状态不允许时，说「原因没填」是误导（先让人看到真正拦住他的那句）
   try {
     assertTransition(q, opts.to)
@@ -1634,6 +1902,7 @@ export function deleteQuote(quoteNo) {
   const q = findQuote(quoteNo)
   if (!q) return missingQuote(quoteNo)
   if (!quoteInScope(q, me)) return denyOutOfScope()
+  if (linkedQuoteOpportunity(q)?.status === 'WIN') return invalid('关联商机已签约，报价已锁定')
   if(q.revisionHistory?.length)return invalid('已有已发历史版本的报价不可整单删除，请作废当前修订草稿，历史版本将继续保留')
   if (q.status !== EDITABLE) {
     return fail(new AppError('Q-4005',

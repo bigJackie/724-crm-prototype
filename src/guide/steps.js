@@ -663,15 +663,15 @@ export const ROLE_GUIDES = [
 ]
 
 const QUOTE_FLOW = {
-  key:'QUOTE_FLOW', kind:'flow', roleName:'商机与报价闭环', who:'销售、销售负责人和助理',
+  key:'QUOTE_FLOW', kind:'flow', roleName:'商机与报价闭环', who:'销售、销售负责人和商务',
   summary:'商机录入、报价、修订、签约及报表核对',
   steps:[
-    {route:{path:'/opportunity'},target:'opp-create',placement:'bottom',title:'新建或完善商机',desc:'可直接新建商机，也可从有效线索转入草稿。项目类别选择维修或维保，正式保存按必填项补齐；型号与数量按行录入，型号、客户和销售复用现有目录，新老客户类别仍手选。'},
+    {route:{path:'/opportunity'},target:'opp-create',placement:'bottom',title:'新建或完善商机',desc:'可直接新建商机，也可从有效线索转入草稿。按必填项补齐项目、客户、服务主体、税率及型号数量。项目类别选维修或维保，税率选 6% 或 13%。'},
     {target:'opp-stats',placement:'bottom',title:'分开看预计金额与实际签约',desc:'草稿不计正式预测。未签项目看预计金额，已签项目看实际签约金额，元与万元同时显示，二者不相互覆盖。'},
-    {route:{path:'/opportunity/9201'},target:'oppd-quotes',placement:'bottom',title:'从商机发起报价',desc:'报价记录卡片中发起报价，带入客户、项目、销售、型号数量和预计税率。已有明细不自动覆盖，型号有主数据不代表已经配置价格。'},
-    {route:{path:'/quote/new',query:{opportunityId:9201}},target:'quote-form',placement:'bottom',title:'核对基本信息',desc:'首次保存前须关联正式商机。已有报价的商机打开原主单继续；销售负责人由商机带出，创建人独立记录。'},
-    {target:'quote-lines',placement:'bottom',title:'补齐报价明细后算价',desc:'维保选择档位与使用年限，维修选择报价代码；逐行确认数量、系数和税率。默认税率6%，从含税金额倒拆税额，合计由价格引擎计算。'},
-    {target:'quote-summary',placement:'top',title:'保存草稿或正式发出',desc:'顶部统一保存和发出；离开有修改的表单会提示。发出后本版金额、税率和附页冻结；当前操作指引只介绍流程，不代替实际保存或发出。'},
+    {route:{path:'/opportunity/9201'},target:'oppd-actions',placement:'bottom',title:'从商机发起报价',desc:'从「编辑商机」旁发起报价，选择负责人后带入商机和明细。已有报价时打开原主单。'},
+    {route:{path:'/quote/new'},target:'quote-form',placement:'bottom',title:'核对基本信息',desc:'从报价列表新建时，先选已完善的正式商机。确认报价负责人、联系人和电话；服务主体、客户、项目与税率由商机带入。已有报价时打开原主单。'},
+    {target:'quote-lines',placement:'bottom',title:'补齐报价明细',desc:'按型号核对数量。维保选档位并确认使用年限。维修已有工单时可批量关联，代码和序列号自动带出；未建工单时，同型号同代码可用一行填总数量。'},
+    {target:'quote-summary',placement:'top',title:'预览、保存或发出',desc:'点「预览报价单」核对当前试算。客户版合并计价条件相同的维修项，内部可查逐台工单。返回编辑后可保存草稿或正式发出，发出后本版金额和附页冻结。'},
     {route:{path:'/quotes'},target:'quote-table',placement:'bottom',title:'记录反馈与改价修订',desc:'发出后登记客户反馈。改价按最新配置生成下一修订，也可在历史版本预览中复用原快照，生成新修订后重新发出。'},
     {route:{path:'/opportunity/9201'},target:'oppd-actions',placement:'bottom',title:'登记签约',desc:'下拉展示本商机报价单的修订、状态和金额。只有当前已被客户接受的报价可选；选中后自动带出实际签约金额，签约保存准确的修订引用。'},
     {route:{path:'/opportunity/9203'},target:'oppd-actions',placement:'bottom',title:'签约后跟踪交付、验收与款票',desc:'签约后手动推进交付。项目结束且收齐款后，补录实际结束日期和依据，即可确认验收完成。累计开票单独登记。'},

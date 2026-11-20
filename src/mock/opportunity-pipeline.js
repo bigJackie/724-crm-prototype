@@ -1,11 +1,13 @@
 import {opportunities,leads} from './data.js'
-import {QUOTE_MODELS, quotes} from './quote-data.js'
+import {QUOTE_MODELS, QUOTE_COMPANIES, quotes} from './quote-data.js'
 import {STAFF,demoStaff} from './constants.js'
 import {operatorNow,clone,now,nextId} from './engine.js'
 import {canCap} from '../permissions.js'
 import {opportunityInScope,getOpportunity,winOpportunity,loseOpportunity,listCustomers,getCustomer} from './api.js'
-import {OPPORTUNITY_SIGNING, opportunityMainQuote} from './opportunity-transaction.js'
+import {OPPORTUNITY_SIGNING, opportunityMainQuote, nextOpportunityId} from './opportunity-transaction.js'
+import { getMesCustomer } from './mes-customer.js'
 import { todayStr } from '../date.js'
+import { modelTotals, quoteOpportunityBasis } from '../lib/quote/opportunity-basis.js'
 import { monthlyBuckets, reportMonth } from '../lib/monthly-report.js'
 import {getQuote,contractQuote} from './quote.js'
 import {PROJECT_STAGES,PROJECT_TYPES,PROJECT_SOURCES,CUSTOMER_CATEGORIES,SIGN_WEEKS,pipelineView,filterPipelineRows,pipelineSummary,projectStage} from '../lib/opportunity/pipeline.js'
@@ -15,10 +17,20 @@ const amountValid=n=>['number','string'].includes(typeof n)&&String(n).trim()!==
 function target(id,cap,version){const me=operatorNow();if(!canCap(me.role,cap))return {error:denied(cap)};const row=opportunities.find(o=>o.oppId===Number(id)&&!o.deleted);if(!row)return {error:bad('商机不存在')};if(!opportunityInScope(row,me))return {error:{code:403,msg:'该商机不在你的数据范围内，如需操作请联系管理员'}};if(Number(version)!==Number(row.rowVersion||1))return {error:bad('商机已被修改，请刷新后重试','rowVersion')};return {row,me}}
 function audit(row,action,before,me){row.rowVersion=Number(row.rowVersion??1)+1;row.updateTime=now();row.update_by=me.userId;row.pipeline_logs=[...(row.pipeline_logs||[]),{id:nextId(),action,at:now(),actorId:me.userId,actorName:me.name,before,after:clone({...row,pipeline_logs:undefined})}]}
 function result(row){return getOpportunity(row.oppId)}
-export function opportunityPipelineEnums(){const me=operatorNow();return {code:200,data:{models:QUOTE_MODELS.filter(m=>m.status==='ENABLED').map(m=>({modelCode:m.model_code,modelName:m.model_name,seriesFamily:m.series_family})),stages:clone(PROJECT_STAGES),types:PROJECT_TYPES,sources:PROJECT_SOURCES,customerCategories:CUSTOMER_CATEGORIES,weeks:SIGN_WEEKS,regions:['北京','深圳'],owners:demoStaff().filter(s=>['SALES','SALES_DIRECTOR'].includes(s.role)&&(me.role!=='SALES'||s.userId===me.userId)&&(me.role!=='SALES_DIRECTOR'||s.dept===me.dept)).map(s=>({userId:s.userId,name:s.name})),people:demoStaff().map(s=>({userId:s.userId,name:s.name})),staff:STAFF.map(s=>({userId:s.userId,name:s.name}))}}}
+export function opportunityServiceCompany(id) {
+ return QUOTE_COMPANIES.list.find(company => company.id === id)
+}
+export function isQuoteAssignee(opportunity, person) {
+ return Boolean(person && ['SALES','SALES_DIRECTOR','BIZ_MANAGER'].includes(person.role)
+   && (person.role === 'BIZ_MANAGER' || Number(opportunity.owner_user_id) === person.userId
+     || Number(opportunity.business_owner_id) === person.userId
+     || (opportunity.quote_collaborator_ids || []).includes(person.userId)
+     || (person.role === 'SALES_DIRECTOR' && opportunityInScope(opportunity, person))))
+}
+export function opportunityPipelineEnums(){const me=operatorNow();return {code:200,data:{businessPeople:demoStaff().filter(person=>person.role==='BIZ_MANAGER').map(person=>({userId:person.userId,name:person.name})),quoteStaff:demoStaff().filter(person=>['SALES','SALES_DIRECTOR','BIZ_MANAGER'].includes(person.role)).map(person=>({userId:person.userId,name:person.name})),companies:QUOTE_COMPANIES.list.filter(company=>company.enabled!==false).map(company=>({id:company.id,name:company.name_cn})),models:QUOTE_MODELS.filter(m=>m.status==='ENABLED').map(m=>({modelCode:m.model_code,modelName:m.model_name,seriesFamily:m.series_family})),stages:clone(PROJECT_STAGES),types:PROJECT_TYPES,sources:PROJECT_SOURCES,customerCategories:CUSTOMER_CATEGORIES,weeks:SIGN_WEEKS,regions:['北京','深圳'],owners:demoStaff().filter(s=>['SALES','SALES_DIRECTOR'].includes(s.role)&&(me.role!=='SALES'||s.userId===me.userId)&&(me.role!=='SALES_DIRECTOR'||s.dept===me.dept)).map(s=>({userId:s.userId,name:s.name})),people:demoStaff().map(s=>({userId:s.userId,name:s.name})),staff:STAFF.map(s=>({userId:s.userId,name:s.name}))}}}
 export function saveOpportunity(payload={}){
  const me=operatorNow(),id=payload.oppId,cap=id?'opportunity.edit':'opportunity.create';let row=null
- if(id){const checked=target(id,cap,payload.rowVersion);if(checked.error)return checked.error;row=checked.row;if(row.status==='LOSE')return bad('丢单商机不可修改')}
+ if(id){const checked=target(id,cap,payload.rowVersion);if(checked.error)return checked.error;row=checked.row;if(me.role==='SALES'&&Number(row.owner_user_id)!==me.userId&&Number(row.create_by)!==me.userId)return denied('opportunity.edit');if(row.status!=='OPEN')return bad('已签约或丢单商机的商业信息已锁定')}
  else if(!canCap(me.role,cap))return denied(cap)
  const d={...(row||{}),...clone(payload)},draft=payload.is_draft===true
  const inputProducts = Object.hasOwn(payload, 'products') ? payload.products
@@ -31,7 +43,7 @@ export function saveOpportunity(payload={}){
  }))
  if(row&&!row.is_draft&&draft)return bad('正式商机不能退回草稿')
  const errors={};const required=(key,label)=>{if(!String(d[key]??'').trim())errors[key]=label+'必填'}
- if(!draft){for(const [key,label] of [['opp_name','项目名称'],['customer_name','客户名称'],['project_region','项目归属'],['project_type','项目类别'],['customer_category','客户类别'],['owner_user_id','销售'],['project_source','项目来源'],['expected_month','预计签约月份'],['expected_week','预计签约周'],['tax_rate_bp','税率']])required(key,label)
+ if(!draft){for(const [key,label] of [['opp_name','项目名称'],['customer_name','客户名称'],['project_type','项目类别'],['customer_category','客户类别'],['owner_user_id','销售'],['project_source','项目来源'],['expected_month','预计签约月份'],['expected_week','预计签约周'],['tax_rate_bp','税率']])required(key,label)
  if(!amountValid(d.expected_amount))errors.expected_amount='请填写有效金额，最多两位小数'
  if (!products.length || products.some(item => !item.model)) errors.model = '请填写每行型号'
  }
@@ -42,6 +54,39 @@ export function saveOpportunity(payload={}){
  if (row && opportunityMainQuote(quotes, row) && row.project_type && row.project_type !== d.project_type) {
    errors.project_type = '已有报价的商机不可更换项目类别'
  }
+ const company = opportunityServiceCompany(d.service_company_id)
+ if ((!draft && !company && (!d.project_region || Object.hasOwn(payload,'service_company_id'))) || (d.service_company_id && (!company || (company.enabled === false && row?.service_company_id !== company.id)))) {
+   errors.service_company_id = '请选择启用的服务主体'
+ }
+ const newBusinessForm = Object.hasOwn(payload,'service_company_id')
+ if (!row && newBusinessForm) {
+   required('opp_name','项目名称')
+   required('customer_name','客户名称')
+ }
+ if (row?.commercial_identity_locked || (row && !row.is_draft && row.service_company_id)) {
+   for (const key of ['opp_name','customer_name','customer_code']) {
+     if (String(d[key] || '') !== String(row[key] || '')) errors[key] = '正式商机的项目和客户已锁定'
+   }
+ }
+ if (Object.hasOwn(payload,'quote_collaborator_ids') && canCap(me.role,'opportunity.grantQuote')) {
+   if (!Array.isArray(d.quote_collaborator_ids) || d.quote_collaborator_ids.some(id => !STAFF.some(person => person.userId === Number(id) && ['SALES','SALES_DIRECTOR','BIZ_MANAGER'].includes(person.role)))) errors.quote_collaborator_ids = '请选择有效的报价经办人员'
+   else d.quote_collaborator_ids = [...new Set(d.quote_collaborator_ids.map(Number))]
+ } else if (Object.hasOwn(payload,'quote_collaborator_ids')) {
+   return denied('opportunity.grantQuote')
+ }
+ const mainQuote = row && opportunityMainQuote(quotes,row)
+ const previousDemand = modelTotals(row?.products?.length ? row.products : [{model:row?.model,quantity:row?.quantity}])
+ const nextDemand = modelTotals(products)
+ const removedFilled = mainQuote?.status === 'DRAFT' && mainQuote.lines.some(line =>
+   !nextDemand.has(line.modelCode) && (line.repairCode || line.levelCode || line.workOrderNo || line.remark || line.discountReason))
+ if (removedFilled && !payload.confirm_quote_change) return {...bad('移除的型号已有报价内容，确认后报价草稿将提示移除对应明细'), confirmQuoteChange:true}
+ if (row && mainQuote && (d.service_company_id || row.service_company_id) && !payload.confirm_quote_change) {
+   const increased = [...nextDemand].some(([model,quantity]) => quantity > (previousDemand.get(model) || 0))
+   const basisChanged = JSON.stringify(quoteOpportunityBasis({...d,products})) !== JSON.stringify(quoteOpportunityBasis(row))
+   if (increased || (mainQuote.status !== 'DRAFT' && basisChanged)) {
+     return {...bad(mainQuote.status === 'DRAFT' ? '型号或数量增加，重新打开报价草稿后将补齐明细' : '商机资料已变更，已发报价保留原快照，后续可生成新修订'), confirmQuoteChange:true}
+   }
+ }
  const owner=STAFF.find(s=>s.userId===Number(d.owner_user_id)&&['SALES','SALES_DIRECTOR'].includes(s.role));if(!owner)errors.owner_user_id='请选择销售负责人'
  if(me.role==='SALES'&&owner?.userId!==me.userId)errors.owner_user_id='只能创建或维护本人负责的商机'
  if(me.role==='SALES_DIRECTOR'&&owner?.dept!==me.dept)errors.owner_user_id='只能指派本部门销售'
@@ -51,11 +96,15 @@ export function saveOpportunity(payload={}){
  if(d.expected_amount!=null&&d.expected_amount!==''&&!amountValid(d.expected_amount))errors.expected_amount='金额须为非负数且最多两位小数'
  for(const key of ['delivery_owner_id','business_owner_id'])if(d[key]&&!STAFF.some(s=>s.userId===Number(d[key])))errors[key]='请选择有效人员'
  if(d.expected_payment_date&&!validDate(d.expected_payment_date))errors.expected_payment_date='请选择有效日期'
+ if (d.service_company_id && d.business_owner_id && !STAFF.some(person=>person.userId===Number(d.business_owner_id) && person.role==='BIZ_MANAGER')) errors.business_owner_id='请选择商务人员'
  if(d.customer_code&&(d.customer_code!==row?.customer_code||d.customer_name!==row?.customer_name)){const customers=listCustomers({pageNum:1,pageSize:100000});const customer=customers.rows?.find(c=>c.customerCode===d.customer_code);if(!customer)errors.customer_name='客户不在可选范围内，请重新选择';else d.customer_name=customer.customerName}
  if(Object.keys(errors).length)return {code:500,msg:Object.values(errors)[0],fields:errors}
- if(!row){const prefix='OPP'+now().slice(0,7).replace('-',''),seq=opportunities.reduce((max,o)=>o.opp_no?.startsWith(prefix)?Math.max(max,Number(o.opp_no.slice(prefix.length))||0):max,0)+1;row={oppId:nextId()+900000,opp_no:prefix+String(seq).padStart(4,'0'),lead_id:null,client_id:null,status:'OPEN',stage:'NEED',source_type:'DIRECT',create_by:me.userId,createTime:now(),deleted:0,rowVersion:0};opportunities.unshift(row)}
+ if(!row){const prefix='OPP'+now().slice(0,7).replace('-',''),seq=opportunities.reduce((max,o)=>o.opp_no?.startsWith(prefix)?Math.max(max,Number(o.opp_no.slice(prefix.length))||0):max,0)+1;row={oppId:nextOpportunityId(opportunities),opp_no:prefix+String(seq).padStart(4,'0'),lead_id:null,client_id:null,status:'OPEN',stage:'NEED',source_type:'DIRECT',create_by:me.userId,createTime:now(),deleted:0,rowVersion:0};opportunities.unshift(row)}
  const before=clone({...row,pipeline_logs:undefined})
- for(const key of ['opp_name','customer_name','customer_code','project_region','project_type','customer_category','project_source','partner_name','expected_month','expected_week','delivery_owner_id','business_owner_id','expected_payment_date','remark'])row[key]=String(d[key]??'').trim()
+ for(const key of ['opp_name','customer_name','customer_code','service_company_id','project_region','project_type','customer_category','project_source','partner_name','expected_month','expected_week','delivery_owner_id','business_owner_id','expected_payment_date','remark'])row[key]=String(d[key]??'').trim()
+ if (newBusinessForm && row.opp_name && row.customer_name) row.commercial_identity_locked = true
+ if (company) row.service_company_name = company.name_cn
+ if (canCap(me.role,'opportunity.grantQuote') && Object.hasOwn(payload,'quote_collaborator_ids')) row.quote_collaborator_ids = d.quote_collaborator_ids
  row.owner_user_id=owner.userId;row.ownerName=owner.name;row.is_draft=draft;row.pipeline_version=1;row.tax_rate_bp=d.tax_rate_bp==null||d.tax_rate_bp===''?null:Number(d.tax_rate_bp)
  row.expected_amount=d.expected_amount==null||d.expected_amount===''?null:Math.round(Number(d.expected_amount)*100)/100;row.amount=row.expected_amount??0;row.products=products;row.model=products[0]?.model||'';row.quantity=products[0]?.quantity??null;row.project_stage=row.project_stage||projectStage(row)
  audit(row,id?'EDIT':'CREATE',before,me);return result(row)
@@ -102,6 +151,7 @@ export function saveOpportunitySigning(id,payload={}){
    || opportunityMainQuote(quotes, row)?.quoteNo !== quote.quoteNo) {
    return bad('请选择本商机报价主单当前已接受的修订','quote_ref')
  }
+ if (quote.opportunityChanges) return bad('报价与最新商机资料存在差异，请发出并确认新修订后再签约','quote_ref')
  if (!canCap(me.role,'quote.contract')) return denied('quote.contract')
  if (!Number.isSafeInteger(quote.amountInclTaxFen) || quote.amountInclTaxFen <= 0 || quote.amountInclTaxFen > 100_000_000_000
    || (payload.contract_amount != null && Math.round(Number(payload.contract_amount)*100) !== quote.amountInclTaxFen)) {
@@ -148,6 +198,8 @@ export function getOpportunityQuotePrefill(id){
  const me=operatorNow();if(!canCap(me.role,'quote.create'))return denied('quote.create')
  const found=getOpportunity(Number(id));if(found.code!==200)return found;const o=found.data.opp
  if(o.isDraft)return bad('请先完善商机并正式保存')
- const customer=o.customerCode?getCustomer(o.customerCode):null,c=customer?.code===200?customer.data.customer||customer.data:null
- return {code:200,data:{opportunityId:o.oppId,oppNo:o.opp_no,projectName:o.opp_name,customerCode:o.customerCode||'',customerName:o.customerName,contactName:c?.contactName||'',contactPhone:c?.contactPhone||'',salesOwnerId:o.owner_user_id,salesOwnerName:o.ownerName,quoteType:({'维修':'REPAIR','维保':'MAINT'})[o.project_type]||'',modelCode:o.model,quantity:o.quantity,products:o.products,taxRateBp:o.tax_rate_bp}}
+ const raw=opportunities.find(row=>row.oppId===o.oppId)
+ const basis=quoteOpportunityBasis({...raw,customerName:o.customerName,customerCode:o.customerCode})
+ const customer=o.customerCode?(raw.service_company_id ? getMesCustomer(o.customerCode) : getCustomer(o.customerCode)):null,c=customer?.code===200?customer.data.customer||customer.data:null
+ return {code:200,data:{opportunityId:o.oppId,oppNo:o.opp_no,projectName:o.opp_name,customerCode:o.customerCode||'',customerName:o.customerName,contactName:c?.contactName||'',contactPhone:c?.contactPhone||'',salesOwnerId:o.owner_user_id,salesOwnerName:o.ownerName,quoteType:({'维修':'REPAIR','维保':'MAINT'})[o.project_type]||'',modelCode:o.model,quantity:o.quantity,products:raw.service_company_id?basis.products:o.products,taxRateBp:o.tax_rate_bp,companyId:basis.companyId,managed:Boolean(raw.service_company_id),businessOwnerId:Number(o.business_owner_id)||null,quoteOwners:demoStaff().filter(person=>isQuoteAssignee(raw,person)).map(person=>({userId:person.userId,name:person.name}))}}
 }

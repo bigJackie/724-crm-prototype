@@ -174,13 +174,13 @@ Object.keys(RAW).forEach((k) => {
   Mock[k] = (...args) => {
     store.reload()
     const r = fn(...args)
-    if (r?.code===200 && (QUOTE_WRITE_ACTIONS.has(k) || (k==='saveOpportunitySigning' && r.data?.opp?.signed_quote_ref))) {
+    if (r?.code===200 && (QUOTE_WRITE_ACTIONS.has(k) || k==='issueEditedQuote' || (k==='saveOpportunitySigning' && r.data?.opp?.signed_quote_ref))) {
       const me = typeof api.crmMe === 'function' ? (api.crmMe().data || {}) : {}
       const linkedSigning=k==='saveOpportunitySigning'&&r.data?.opp?.signed_quote_ref
       const result=linkedSigning?(quoteApi.getQuote(r.data.opp.signed_quote_ref).data||{}):(r.data||{})
       QUOTE_OPERATION_LOGS.push({
         id: QUOTE_OPERATION_LOGS.reduce((m, row) => Math.max(m, Number(row.id) || 0), 0) + 1,
-        action: linkedSigning?'CONTRACT_QUOTE_FROM_OPPORTUNITY':k.replace(/([A-Z])/g, '_$1').toUpperCase(),
+        action: linkedSigning?'CONTRACT_QUOTE_FROM_OPPORTUNITY':k==='issueEditedQuote'?'ISSUE_QUOTE':k.replace(/([A-Z])/g, '_$1').toUpperCase(),
         ...(linkedSigning?{opportunityId:r.data.opp.oppId}:{}),
         quoteNo: result.quoteNo || (args[0] && args[0].quoteNo) || (typeof args[0] === 'string' ? args[0] : ''),
         revisionNo:result.revisionNo || null,

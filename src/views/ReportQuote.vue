@@ -11,7 +11,7 @@
         <el-select v-model="filters.status" clearable placeholder="报价状态" aria-label="报价状态">
           <el-option v-for="item in enums.statuses" :key="item.value" :value="item.value" :label="item.label" />
         </el-select>
-        <el-select v-model="filters.salesOwnerId" clearable filterable placeholder="销售负责人" aria-label="销售负责人">
+        <el-select v-model="filters.salesOwnerId" clearable filterable placeholder="报价负责人" aria-label="报价负责人">
           <el-option v-for="item in data.salesOwners" :key="item.value" :value="item.value" :label="item.label" />
         </el-select>
         <el-button @click="reset">重置</el-button>
@@ -72,7 +72,7 @@ import MonthlyTrend from './components/MonthlyTrend.vue'
 const dimensions = [
   { value: 'byStatus', label: '报价状态', filter: 'status' },
   { value: 'byType', label: '报价类型', filter: 'quoteType' },
-  { value: 'byOwner', label: '销售负责人', filter: 'salesOwnerId' },
+  { value: 'byOwner', label: '报价负责人', filter: 'salesOwnerId' },
   { value: 'byMonth', label: '创建月份' },
   { value: 'trend', label: '月度趋势' },
 ]
