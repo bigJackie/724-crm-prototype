@@ -31,7 +31,7 @@ const CLOSURE = {
       desc: '工作台按你的部门角色显示不同面板。市场与销售看「待跟进 / 今日待联系 / 本周新增 / 成交数」，管理层看经营报表。待办每条都能点进去直接处理，不是只做展示。',
     },
     {
-      route: { path: '/lead', query: { tab: 'create' } },
+      route: { path: '/lead', query: { tab: 'pool', create: '1' } },
       target: 'create-form',
       placement: 'bottom',
       title: '② 登记线索：必填 7 项',
@@ -65,7 +65,7 @@ const CLOSURE = {
       target: 'pool-toolbar',
       placement: 'bottom',
       title: '⑥ 线索池工具栏',
-      desc: '新增登记、批量导入、按当前筛选导出 Excel、导入 1.0 存量数据。导出的是当前筛选条件下的全部行，不是当前页 10 条。',
+      desc: '点「新增线索」打开登记弹窗。「导入」可导入 1.0 存量。导出包含当前筛选下的全部线索，不限当前页。',
       op: '点「导出」可直接拿到 Excel，列含来源、活动、负责人、跟进时间、关闭原因等 22 列。',
     },
     {
@@ -279,7 +279,7 @@ export const ROLE_GUIDES = [
         desc: '只会出现与你有关的待办：待补全、被驳回的线索。别人名下的不会打扰你。',
       },
       {
-        route: { path: '/lead', query: { tab: 'create' } },
+        route: { path: '/lead', query: { tab: 'pool', create: '1' } },
         target: 'create-form',
         placement: 'bottom',
         title: '登记新线索',

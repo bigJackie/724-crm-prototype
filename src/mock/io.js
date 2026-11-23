@@ -9,6 +9,7 @@
  * 用户要先看见「哪 3 行错了、错在哪」再决定要不要导。
  */
 import { dictOf } from './api.js'
+import { leadMobileError } from '../lib/lead-mobile.js'
 import { LEAD_STATUS, statusLabel } from './constants.js'
 import { now, nextId, stamp } from './engine.js'
 import { leads, importRecords } from './data.js'
@@ -87,7 +88,6 @@ import { REGIONS as REGIONS_REF } from './constants.js'
 
 /* ---------- 逐行校验 ---------- */
 const DATE_RE = /^\d{4}-\d{1,2}-\d{1,2}([ T]\d{1,2}:\d{1,2}(:\d{1,2})?)?$/
-const MOBILE_RE = /^1[3-9]\d{9}$/
 
 function normalizeDate(v) {
   const s = String(v || '').trim()
@@ -155,8 +155,9 @@ export function validateRows(aoa) {
     }
 
     // 电话格式（填了才校验）
-    if (data.contactMobile && !MOBILE_RE.test(data.contactMobile)) {
-      warnings.push(`联系电话格式可疑：${data.contactMobile}`)
+    const mobileError = leadMobileError(data.contactMobile)
+    if (mobileError) {
+      warnings.push(`${data.contactMobile}：${mobileError}`)
     }
 
 

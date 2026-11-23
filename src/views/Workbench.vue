@@ -10,7 +10,7 @@
         </div>
       </div>
       <div class="page-actions">
-        <el-button v-if="data.panel === 'lead'" type="primary" :icon="Plus" @click="go('/lead', { tab: 'create' })">
+        <el-button v-if="data.panel === 'lead'" type="primary" :icon="Plus" @click="go('/lead', { tab: 'pool', create: '1' })">
           登记新线索
         </el-button>
         <el-button v-if="data.panel === 'report'" :icon="DataLine" @click="go('/report', { tab: 'overview' })">

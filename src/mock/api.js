@@ -8,6 +8,7 @@ import {quotes} from './quote-data.js'
  *  3. 幂等：状态不满足即拒，重复点同一个按钮不会产生第二条记录
  */
 import {pipelineView,filterPipelineRows} from '../lib/opportunity/pipeline.js'
+import { leadMobileError } from '../lib/lead-mobile.js'
 import {
   LEAD_STATUS,
   STATUS_MAP,
@@ -197,13 +198,13 @@ const regionName = (code) => {
 /* ============================================================
  * 字段校验：金额、时间、联系方式
  * ============================================================ */
-const MOBILE_RE = /^1[3-9]\d{9}$/
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 const AMOUNT_MAX = 1e9 // 10 亿，超过基本是误输入
 
 /** 返回错误文案或空串 */
 const checkContact = (mobile, email) => {
-  if (mobile && !MOBILE_RE.test(String(mobile))) return '手机号格式不对（应为 11 位，以 1 开头）'
+  const mobileError = leadMobileError(mobile)
+  if (mobileError) return mobileError
   if (email && !EMAIL_RE.test(String(email))) return '邮箱格式不对'
   return ''
 }

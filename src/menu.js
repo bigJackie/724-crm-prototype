@@ -31,7 +31,6 @@ export const MODULES = [
     desc: '线索登记、查重与来源归因',
     tabs: [
       { key: 'pool', label: '线索池', view: 'LeadPool' },
-      { key: 'create', label: '线索登记', view: 'LeadCreate' },
       { key: 'import', label: '批量导入', view: 'LeadImport', phase: 'P1' },
     ],
   },

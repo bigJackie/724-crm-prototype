@@ -161,6 +161,7 @@ import { ElMessage } from 'element-plus'
 import { Download, Document, UploadFilled } from '@element-plus/icons-vue'
 import * as XLSX from 'xlsx'
 import Mock, { validateRows, importLeads, listImportRecords, toTemplateAoa, toTemplateGuideAoa, toExportAoa, toImportAoa, IMPORT_FIELDS } from '@/mock'
+import { canCap } from '@/permissions'
 
 const router = useRouter()
 
