@@ -12,7 +12,7 @@
       </el-card>
       <el-card shadow="never">
         <template #header><div class="section-head"><b>默认折扣系数</b></div></template>
-        <div class="field"><label title="高于100%为上浮；低于100%须填写议价理由，低于50%须特批">默认系数（%）</label><div class="input-row"><el-input-number v-model="defaultCoef" :min="10" :max="200" :step="5" :controls="false" :disabled="!canConfig" /><el-button type="primary" :disabled="!canConfig" @click="save">保存</el-button></div></div>
+        <div class="field"><label title="高于100%为上浮；低于100%须填写议价理由。低毛利按下方审批策略触发加签">默认系数（%）</label><div class="input-row"><el-input-number v-model="defaultCoef" :min="10" :max="200" :step="5" :controls="false" :disabled="!canConfig" /><el-button type="primary" :disabled="!canConfig" @click="save">保存</el-button></div></div>
       </el-card>
       <el-card shadow="never">
         <template #header><div class="section-head"><b>对外上浮档</b></div></template>

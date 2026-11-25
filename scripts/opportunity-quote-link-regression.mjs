@@ -242,7 +242,7 @@ check('报价发出一次列出整单及各行错误，失败不新增草稿或�
  const before=storage()
  const bad=Mock.validateQuoteIssue(input)
  assert.notEqual(bad.code,200)
- for (const [lineNo,field] of [[undefined,'contactPhone'],[undefined,'quantity'],[1,'repairCode'],[1,'coefficient'],[1,'discountReason'],[2,'repairCode'],[3,'serialNo'],[3,'repairCode'],[3,'workOrderNo'],[4,'workOrderNo']]) {
+ for (const [lineNo,field] of [[undefined,'contactPhone'],[undefined,'quantity'],[1,'repairCode'],[1,'discountReason'],[2,'repairCode'],[3,'serialNo'],[3,'repairCode'],[3,'workOrderNo'],[4,'workOrderNo']]) {
    assert.ok(bad.issues.some(issue=>issue.lineNo===lineNo&&issue.field===field),`缺少 ${lineNo} / ${field}`)
  }
  assert.notEqual(Mock.issueEditedQuote(input).code,200)

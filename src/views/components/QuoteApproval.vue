@@ -183,6 +183,7 @@ async function returnForEdit() {
 .quote-approval-records:not(.is-expanded) .records-toggle:focus-visible{outline-color:#fff}
 .records-toggle:focus-visible,.records-body:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:-2px}
 .records-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px 14px;border-top:1px solid var(--el-border-color-lighter);overflow-wrap:anywhere}
-@media (max-width:760px){.quote-approval-records{inset:144px 12px auto auto;max-width:calc(100vw - 24px);max-height:min(34dvh,calc(100dvh - 156px))}}
+@media (max-width:1199px){.quote-approval-records{position:static;inset:auto;width:auto;max-width:none;max-height:360px;margin-top:12px}.quote-approval-records.is-expanded{width:auto}}
+@media (max-width:760px){.quote-approval-records{max-height:min(34dvh,calc(100dvh - 156px))}}
 @media print{.quote-approval-records{display:none!important}}
 </style>

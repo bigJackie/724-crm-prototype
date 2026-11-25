@@ -16,16 +16,36 @@
         <el-button v-if="data.panel === 'report'" :icon="DataLine" @click="go('/report', { tab: 'overview' })">
           打开完整报表
         </el-button>
+        <el-button v-if="data.panel === 'biz-placeholder'" type="primary" @click="go('/quotes')">
+          打开报价单
+        </el-button>
       </div>
     </div>
 
     <el-card v-if="data.panel==='quote-review'" shadow="never" class="mb12 review-card">
       <div class="review-card__row">
         <div><b>待我审批</b><div class="muted">报价经管首审</div></div>
-        <div class="review-card__count">{{ approvalCount }}</div>
+        <div class="review-stats">
+          <div><b>{{ approvalCount }}</b><span>待审批</span></div>
+          <div><b>{{ overdueCount }}</b><span>超 24 小时</span></div>
+          <div><b>{{ handledCount }}</b><span>已处理</span></div>
+        </div>
         <el-button type="primary" @click="go('/workbench',{tab:'approvals',scope:'pending'})">进入审批进度</el-button>
       </div>
-      <el-empty v-if="!approvalCount" description="当前没有待审批的报价" :image-size="70" />
+    </el-card>
+    <el-card v-if="data.panel==='quote-review'" shadow="never">
+      <template #header>
+        <div class="card-head"><span class="card-head__title">待我审批</span><el-button link type="primary" @click="go('/workbench',{tab:'approvals',scope:'pending'})">查看全部</el-button></div>
+      </template>
+      <el-empty v-if="!pendingRows.length" description="当前没有待审批的报价" :image-size="70" />
+      <el-table v-else :key="pendingRows.map(row=>row.revisionRef).join('|')" highlight-current-row row-key="revisionRef" :data="pendingRows" size="small" @row-click="openApproval">
+        <el-table-column prop="revisionRef" label="报价单号 / 修订" min-width="150"/>
+        <el-table-column label="项目 / 客户" min-width="220" show-overflow-tooltip>
+          <template #default="{row}"><b>{{ row.projectName || '—' }}</b><div class="table-sub">{{ row.customerName }}</div></template>
+        </el-table-column>
+        <el-table-column label="等待" width="90"><template #default="{row}">{{ waitTime(row) }}</template></el-table-column>
+        <el-table-column label="操作" width="70"><template #default="{row}"><el-button link type="primary" @click.stop="openApproval(row)">处理</el-button></template></el-table-column>
+      </el-table>
     </el-card>
     <el-card v-else-if="approvalCount && data.panel!=='lead'" shadow="never" class="mb12">
       <el-button link type="primary" @click="go('/workbench',{tab:'approvals',scope:'pending'})">待我审批 · {{ approvalCount }}</el-button>
@@ -133,7 +153,41 @@
 
     </template>
 
-    <!-- ============ 商务 / 工程师：本期不做内容 ============ -->
+    <template v-else-if="data.panel==='biz-placeholder'">
+      <div class="biz-kpis">
+        <div class="biz-kpi"><span>我的报价</span><b>{{ bizStats.currentTotal || 0 }}</b></div>
+        <div class="biz-kpi"><span>待审批</span><b>{{ bizApproval.pending }}</b></div>
+        <div class="biz-kpi"><span>已退回</span><b>{{ bizApproval.returned }}</b></div>
+        <div class="biz-kpi"><span>在途含税</span><b>{{ fenToYuanText(bizStats.inFlightAmountFen || 0) }}</b></div>
+      </div>
+      <el-card shadow="never">
+        <template #header>
+          <div class="card-head"><span class="card-head__title">最近报价</span><span class="muted">合同、回款、续约数据尚未接入</span></div>
+        </template>
+        <el-empty v-if="!bizQuotes.length" description="当前没有报价" :image-size="70">
+          <el-button class="mt12" type="primary" @click="go('/quotes')">去报价单</el-button>
+        </el-empty>
+        <el-table v-else highlight-current-row row-key="quoteNo" :data="bizQuotes" size="small" @row-click="openQuote">
+          <el-table-column label="报价单号" min-width="130">
+            <template #default="{row}"><span class="mono">{{ row.quoteNo }}</span><div class="table-sub">v{{ row.revisionNo }}</div></template>
+          </el-table-column>
+          <el-table-column label="项目 / 客户" min-width="200" show-overflow-tooltip>
+            <template #default="{row}"><b>{{ row.projectName || '—' }}</b><div class="table-sub">{{ row.customerName }}</div></template>
+          </el-table-column>
+          <el-table-column label="状态" width="100">
+            <template #default="{row}"><QuoteStatusTag :status="row.status" :label="quoteStatuses.find(x=>x.value===row.status)?.label"/><div v-if="row.approval && row.approval.status!=='UNSUBMITTED'" class="table-sub">{{ quoteApprovalLabels[row.approval.status] }}</div></template>
+          </el-table-column>
+          <el-table-column label="含税合计" min-width="120" align="right">
+            <template #default="{row}">{{ fenToYuanText(row.amountInclTaxFen) }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="70">
+            <template #default="{row}"><el-button link type="primary" @click.stop="openQuote(row)">查看</el-button></template>
+          </el-table-column>
+        </el-table>
+      </el-card>
+    </template>
+
+    <!-- ============ 工程师：本期不做内容 ============ -->
     <el-card v-else-if="data.placeholder" shadow="never">
       <el-result icon="info" :title="data.placeholder.title + '（本期未接入）'" :sub-title="data.placeholder.need + ' 不在本系统内'">
         <template #extra>
@@ -162,15 +216,33 @@ import {
 } from '@element-plus/icons-vue'
 import Mock from '@/mock'
 import { ROLE_LABEL, STATUS_MAP } from '@/mock/constants.js'
+import { fenToYuanText } from '@/quote-display'
+import { quoteApprovalLabels } from '@/lib/quote/approval-display'
+import QuoteStatusTag from './components/QuoteStatusTag.vue'
 
 const router = useRouter()
 const data = ref(null)
 const approvalCount = ref(0)
+const handledCount = ref(0)
+const overdueCount = ref(0)
+const bizQuotes = ref([])
+const bizStats = ref({})
+const bizApproval = ref({ pending: 0, returned: 0 })
+const pendingRows = ref([])
+const quoteStatuses = ref([])
 const todos = computed(()=>[
   ...(approvalCount.value ? [{key:'quote-approval',label:'待我审批',count:approvalCount.value,to:'/workbench',query:{tab:'approvals',scope:'pending'}}] : []),
   ...(data.value?.todos || []),
 ])
-const reloadApprovals=()=>{approvalCount.value=Mock.listQuoteApprovals().total || 0}
+const reloadApprovals=()=>{
+  const pending=Mock.listQuoteApprovals({scope:'pending'})
+  const handled=Mock.listQuoteApprovals({scope:'handled'})
+  approvalCount.value=pending.total || 0
+  handledCount.value=handled.total || 0
+  pendingRows.value=(pending.rows||[]).slice(0,5)
+  const now=Date.now()
+  overdueCount.value=(pending.rows||[]).filter(row=>row.updatedAtMs && now-row.updatedAtMs>24*3600*1000).length
+}
 watch(inject('approvalInboxEpoch',ref(0)),reloadApprovals)
 
 const ICONS = { Bell, Phone, Plus, Trophy, Document, Star, TrendCharts, DataLine }
@@ -197,18 +269,57 @@ function openLead(row) {
   router.push({ name: 'lead-detail', params: { id: row.leadId } })
 }
 
+function loadBizQuotes() {
+  const result = Mock.listQuotes({ pageSize: 5 })
+  bizQuotes.value = result.rows || []
+  bizStats.value = result.stats || {}
+  const approvals = Mock.listQuoteApprovals({ scope: 'submitted' }).rows || []
+  bizApproval.value = {
+    pending: approvals.filter(row => ['REVIEW', 'ESCALATED'].includes(row.approvalStatus)).length,
+    returned: approvals.filter(row => row.approvalStatus === 'RETURNED').length,
+  }
+}
+
+function openQuote(row) {
+  router.push(`/quote/${row.revisionRef || row.quoteNo}/preview`)
+}
+
+function openApproval(row) {
+  router.push(`/quote/${row.revisionRef}/preview?section=approval`)
+}
+
+function waitTime(row) {
+  const started = row.updatedAtMs ?? Date.parse(String(row.updatedAt || '').replace(' ', 'T'))
+  if (!Number.isFinite(started)) return '—'
+  const minutes = Math.max(0, Math.floor((Date.now() - started) / 60000))
+  if (minutes >= 1440) return Math.floor(minutes / 1440) + ' 天'
+  if (minutes >= 60) return Math.floor(minutes / 60) + ' 小时'
+  return minutes ? minutes + ' 分钟' : '刚刚'
+}
+
 onMounted(() => {
   const r = Mock.workbench()
   data.value = r.data
+  quoteStatuses.value = Mock.quoteEnums().data?.statuses || []
+  if (data.value?.panel === 'biz-placeholder') loadBizQuotes()
   reloadApprovals()
 })
 </script>
 
 <style scoped>
+.biz-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:20px}
+.biz-kpi{padding:16px 18px;background:var(--c-card);border-radius:var(--c-radius);box-shadow:var(--c-shadow-xs)}
+.biz-kpi span{display:block;font-size:12px;color:var(--c-muted)}
+.biz-kpi b{display:block;margin-top:6px;font-size:24px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.table-sub{font-size:12px;color:var(--c-muted);margin-top:5px}
+@media(max-width:900px){.biz-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .review-card__row{display:flex;align-items:center;gap:18px}
 .review-card__row b{font-size:16px}
-.review-card__count{margin-left:auto;font-size:32px;font-weight:650;font-variant-numeric:tabular-nums;color:var(--el-color-primary)}
-@media(max-width:600px){.review-card__row{flex-wrap:wrap}.review-card__count{margin-left:0}.review-card__row .el-button{width:100%}}
+.review-stats{display:flex;gap:32px;margin-left:auto}
+.review-stats div{text-align:right}
+.review-stats b{display:block;font-size:26px;line-height:1.1;font-weight:650;font-variant-numeric:tabular-nums}
+.review-stats span{display:block;margin-top:4px;font-size:12px;color:var(--c-muted)}
+@media(max-width:760px){.review-card__row{flex-wrap:wrap}.review-stats{width:100%;margin-left:0;justify-content:space-between}.review-card__row .el-button{width:100%}}
 .scope-pill {
   display: inline-block;
   margin-left: 8px;

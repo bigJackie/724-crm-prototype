@@ -205,7 +205,8 @@ function priceOneLine(raw, lineNo, quoteType, asof, defaultTaxRateBp=QUOTE_DEFAU
   }
 
   /* 系数：不传/空 → 默认 100（原型 default_coef）；脏值直接拒，不静默改成 100。
-     范围沿用旧报价原型 10–200：低于 50% 需外部特批，高于 100% 表示上浮。
+     范围沿用旧报价原型 10–200：折扣率进入审批流，低于 100% 须填写议价理由；高于 100% 表示上浮。
+     （旧版「低于 50% 须外部特批」已由经管审批与按毛利加签取代，不再单独拦截。）
      这两条业务规则在旧原型中可见，报价配置页负责维护默认折扣和上浮快捷档。 */
   const rawCoef = lineCoefficient(raw)
   if (!Number.isFinite(rawCoef) || rawCoef < COEF_MIN || rawCoef > COEF_MAX) {
@@ -395,6 +396,10 @@ function quoteInScope(q, me) {
   if (!q) return false
   if (!me) return false
   const uid = Number(me.userId)
+  if (me.role === QUOTE_REVIEWER_ROLE) {
+    if (assignedReviewer(q, me)) return true
+    if ((q.approval?.events || []).some(event => Number(event.byId) === uid)) return true
+  }
   const opportunity = linkedQuoteOpportunity(q)
   if (opportunity?.service_company_id) return opportunityInScope(opportunity, me)
   if(['SALES','SALES_DIRECTOR'].includes(me.role)&&Number(quoteSalesOwner(q).id)===uid)return true
@@ -515,11 +520,11 @@ export function listQuoteApprovals({ scope = 'pending' } = {}) {
   if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看审批进度')
   if (scope === 'all' && !canCap(me.role, 'quote.approval.all')) return denyCap(me, 'quote.approval.all', '查看全部审批')
   const rows = aliveQuotes().flatMap(root => {
-    const inScope = quoteInScope(root, me)
     return [root, ...(root.revisionHistory || [])].flatMap(q => {
       const record = q.approval
       if (!record) return []
       const historical = q !== root
+      const inScope = quoteInScope(q, me)
       const pending = !historical && assignedReviewer(q, me)
       const submitted = record.submittedBy === me.userId || (record.attempts || []).some(attempt => attempt.submittedBy === me.userId)
       const handled = record.events?.some(event => ['APPROVED','RETURNED','ESCALATED'].includes(event.status)
@@ -1282,6 +1287,8 @@ function filterQuoteRows(rows, query) {
   if (opportunityId) rows = rows.filter((x) => Number(x.opportunityId) === Number(opportunityId))
   const quoteType = pick(query, 'quoteType', 'quote_type')
   if (quoteType) rows = rows.filter((x) => x.quoteType === quoteType)
+  const approvalStatus = pick(query, 'approvalStatus', 'approval_status')
+  if (approvalStatus) rows = rows.filter((x) => approvalView(x, operatorNow(), false)?.status === approvalStatus)
 
   const fuzzy=(value,needle)=>String(value||'').toLowerCase().includes(String(needle||'').trim().toLowerCase())
   if(query.quoteNo)rows=rows.filter(x=>fuzzy(x.quoteNo,query.quoteNo))
@@ -1939,8 +1946,6 @@ function collectQuoteIssueProblems(input, { basis, me, reprice = false } = {}) {
     const coefficient = lineCoefficient(line)
     if (!Number.isFinite(coefficient) || coefficient<COEF_MIN || coefficient>COEF_MAX) {
       rowIssue('coefficient',`折扣率须为 ${COEF_MIN}%–${COEF_MAX}%`)
-    } else if (coefficient<50) {
-      rowIssue('coefficient','折扣率低于 50%，需走特批，系统内无法直接发出')
     }
     if (coefficient<100 && String(line.discountReason||'').trim().length<2) rowIssue('discountReason','请填写议价理由（至少 2 个字）')
     if (reprice && !canCap(me.role,'quote.price') && coefficient!==defaultCoefficient()) rowIssue('coefficient','当前账号无权调整折扣率')

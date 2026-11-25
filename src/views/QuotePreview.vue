@@ -32,28 +32,33 @@
             <el-table highlight-current-row row-key="lineNo" :data="lines" :max-height="260" size="small">
               <el-table-column prop="lineNo" label="行" width="40"/>
               <el-table-column prop="modelCode" label="型号" min-width="62"/>
-              <el-table-column prop="quantity" label="数量" width="54" align="right"/>
-              <el-table-column v-if="!isMaint" label="服务工单 / SN" min-width="96" show-overflow-tooltip>
+              <el-table-column prop="quantity" label="数量" width="52" align="right"/>
+              <el-table-column v-if="!isMaint" label="服务工单 / SN" min-width="92" show-overflow-tooltip>
                 <template #default="{row}">{{ row.workOrderNo || '—' }}<div v-if="row.serialNo" class="muted">{{ row.serialNo }}</div></template>
               </el-table-column>
-              <el-table-column label="标准价 / 折扣" min-width="96" align="right">
+              <el-table-column label="标准价 / 折扣" min-width="94" align="right">
                 <template #default="{row}"><div>{{ fenToYuanText(row.unitPriceStdFen) }}</div><div class="muted">{{ row.coefficient }}%</div></template>
               </el-table-column>
-              <el-table-column label="行金额（含税）" min-width="124" align="right">
+              <el-table-column label="行金额（含税）" min-width="123" align="right">
                 <template #default="{row}"><b>{{ fenToYuanText(row.lineAmountFen) }}</b><div class="muted">未税 {{ fenToYuanText(row.amountExclTaxFen) }}</div><div class="muted">税 {{ fenToYuanText(row.taxFen) }}</div></template>
               </el-table-column>
-              <el-table-column v-if="costsByLine.size" label="未税成本" min-width="100" align="right">
+              <el-table-column v-if="costsByLine.size" label="未税成本" min-width="98" align="right">
                 <template #default="{row, $index}">
                   <span :title="`单位成本 ${fenToYuanText(costsByLine.get(row.lineNo || $index + 1)?.unitCostFen)}`">{{ fenToYuanText(costsByLine.get(row.lineNo || $index + 1)?.totalCostFen) }}</span>
                 </template>
               </el-table-column>
-              <el-table-column :label="isMaint ? '适用费率 / 价格来源' : '报价代码 / 价格来源'" min-width="128">
+              <el-table-column :label="isMaint ? '适用费率' : '报价代码'" min-width="144">
                 <template #default="{row}">
                   <span v-if="isMaint">{{ row.rateText || row.priceSourceType || '—' }}</span>
                   <span v-else class="pricing-basis__code">{{ row.repairCode || '—' }}</span>
-                  <div v-if="row.priceSourceRefId != null || row.priceAsOfAt" class="muted">
+                </template>
+              </el-table-column>
+              <el-table-column label="价格来源" min-width="218">
+                <template #default="{row}">
+                  <span v-if="row.priceSourceRefId != null || row.priceAsOfAt" class="pricing-basis__source">
                     <span v-if="row.priceSourceRefId != null">来源 #{{ row.priceSourceRefId }}</span><span v-if="row.priceSourceRefId != null && row.priceAsOfAt"> · </span><time v-if="row.priceAsOfAt">{{ row.priceAsOfAt }}</time>
-                  </div>
+                  </span>
+                  <span v-else class="muted">—</span>
                 </template>
               </el-table-column>
               <el-table-column v-if="hasDiscountReason" prop="discountReason" label="议价理由" min-width="95" show-overflow-tooltip/>
@@ -206,7 +211,11 @@ async function issue(){
   ElMessage.success(result.msg)
   load()
 }
-function goList(){router.push(isApprovalReviewer ? {path:'/workbench',query:{tab:'approvals',scope:'pending'}} : '/quotes')}
+function goList(){
+  if (!isApprovalReviewer) return router.push('/quotes')
+  const scope=['REVIEW','ESCALATED'].includes(q.value?.approval?.status) ? 'pending' : 'handled'
+  router.push({path:'/workbench',query:{tab:'approvals',scope}})
+}
 function goDoc(){router.push(`/quote/${q.value?.revisionRef || route.params.id}`)}
 onMounted(()=>{
   enums.value=Mock.quoteEnums().data||{}
@@ -239,13 +248,13 @@ onBeforeUnmount(()=>{if (!props.draft) document.body.classList.remove('quote-pre
 </style>
 <style scoped>
 .pricing-basis{margin-top:14px;padding-top:12px;border-top:1px solid var(--c-line)}
-@media(min-width:1200px){.quote-preview:has(.quote-approval-records.is-expanded) .pricing-basis{padding-right:218px}}
 .pricing-basis__header{display:flex;align-items:baseline;flex-wrap:wrap;gap:5px 14px;margin-bottom:6px}
 .pricing-basis h3{margin:0;font-size:14px}
 .pricing-basis__meta{color:var(--c-muted);font-size:12px;font-variant-numeric:tabular-nums}
 .pricing-basis__meta b{margin-left:3px;color:var(--c-ink)}
 .pricing-basis__margin{margin:10px 0;padding:0;border:0}
-.pricing-basis__code{font-family:var(--c-mono);overflow-wrap:anywhere}
+.pricing-basis__code{font-family:var(--c-mono);font-size:12px;white-space:nowrap}
+.pricing-basis__source{white-space:nowrap}
 .version-picker{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--c-muted)}.version-picker :deep(.el-select){width:144px}.attachment-toolbar{display:flex;justify-content:flex-end;margin:6px 0}.quote-logo{display:block;width:145px;height:auto;max-height:32px;object-fit:contain;object-position:left center}
 @media(max-width:500px){.version-picker :deep(.el-select){width:130px}}
 </style>
