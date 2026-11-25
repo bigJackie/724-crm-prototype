@@ -1,11 +1,9 @@
 <template>
   <div>
-    <el-card shadow="never" class="mb12">
-      <div v-if="batchTip" class="batch-tip">
-        <span class="batch-tip__text">{{ batchTip }}</span>
-        <el-button link size="small" @click="batchTip = ''">知道了</el-button>
-      </div>
-      <el-form ref="formRef" :model="form" :rules="rules" label-width="124px" data-guide="create-form">
+    <el-dialog append-to-body :model-value="true" title="新增线索" width="min(920px, 92vw)"
+      class="lead-create-dialog" :close-on-click-modal="false"
+      :close-on-press-escape="!dupVisible && !custDup.visible && !discarding" :before-close="requestClose">
+      <el-form ref="formRef" :model="form" :rules="rules" label-position="top" class="create-form" data-guide="create-form">
         <!-- ① 基本信息 -->
         <el-divider content-position="left">基本信息</el-divider>
         <el-row :gutter="16">
@@ -23,7 +21,7 @@
             <!-- 联系方式：先选类型再填值。
                  文档 5.1 的必填项是「联系方式（电话/邮箱/微信至少一项）」，是一个字段而不是三个，
                  拆三个输入框会让「填了哪个算数」变得含糊，也容易只填一半。 -->
-            <el-form-item label="联系方式" required>
+            <el-form-item label="联系方式" required data-field="contact-value" :error="contactError">
               <div class="contact-row">
                 <el-select v-model="form.contactType" class="contact-row__type" @change="onContactTypeChange">
                   <el-option v-for="c in contactTypes" :key="c.value" :label="c.label" :value="c.value" />
@@ -80,11 +78,12 @@
           <el-col :xs="24" :sm="24" :md="16">
             <el-form-item label="来源渠道" prop="source_l1">
               <SourceCascader
+                class="source-field"
                 v-model="sourcePath"
                 :l1="enums.sourceL1"
                 :l2="enums.sourceL2"
                 :activities="activityList"
-                placeholder="一级 → 二级 →（可选）关联活动"
+                placeholder="请选择来源渠道"
               />
             </el-form-item>
           </el-col>
@@ -154,7 +153,7 @@
                 :rows="4"
                 maxlength="500"
                 show-word-limit
-                placeholder="客户要什么、规模多大、期望什么时候，越具体越好（这条会进报表与商机）"
+                placeholder="需求、规模和期望时间"
               />
             </el-form-item>
           </el-col>
@@ -192,7 +191,7 @@
           <el-divider content-position="left">待补全安排</el-divider>
           <el-row :gutter="16">
             <el-col :xs="24" :sm="12" :md="8">
-              <el-form-item label="补全责任人" required>
+              <el-form-item label="补全责任人" required data-field="incomplete-owner">
                 <el-select v-model="form.incomplete_owner_id" style="width: 100%">
                   <el-option v-for="s in marketStaff" :key="s.userId" :label="`${s.name}（${s.dept}）`" :value="s.userId" />
                 </el-select>
@@ -214,16 +213,16 @@
           </el-row>
         </template>
 
-        <div class="footer">
-          <el-button type="primary" :loading="saving" data-guide="create-submit" @click="submit(false)">保存</el-button>
-          <el-button :loading="saving" @click="submit(true)">保存并继续登记</el-button>
-          <el-button @click="goBack">返回线索池</el-button>
-        </div>
       </el-form>
-    </el-card>
+      <template #footer>
+        <el-button @click="requestClose">取消</el-button>
+        <el-button :loading="saving" @click="submit(true)">保存并继续登记</el-button>
+        <el-button type="primary" :loading="saving" data-guide="create-submit" @click="submit(false)">保存</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 查重命中：只提示，不拦截 -->
-    <el-dialog append-to-body v-model="dupVisible" title="发现疑似重复" width="620px">
+    <el-dialog append-to-body v-model="dupVisible" title="疑似重复线索" width="min(620px, 92vw)">
       <el-table highlight-current-row :data="dupList" size="small" border>
         <el-table-column prop="leadCode" label="线索编号" width="100" />
         <el-table-column label="客户名称" min-width="180" show-overflow-tooltip>
@@ -235,7 +234,7 @@
       </el-table>
       <template #footer>
         <el-button @click="dupVisible = false">返回修改</el-button>
-        <el-button type="primary" @click="dupVisible = false; doSave()">仍然保存</el-button>
+        <el-button type="primary" @click="dupVisible = false; submit(false)">仍然保存</el-button>
       </template>
     </el-dialog>
 
@@ -246,7 +245,7 @@
     <el-dialog append-to-body
       v-model="custDup.visible"
       title="疑似已有客户"
-      width="740px"
+      width="min(740px, 92vw)"
       :close-on-click-modal="false"
       :close-on-press-escape="false"
     >
@@ -312,16 +311,16 @@
 
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import Mock from '@/mock'
+import { leadMobileError } from '@/lib/lead-mobile.js'
 import SourceCascader from './components/SourceCascader.vue'
 import LeadNameCell from './components/LeadNameCell.vue'
 
-const router = useRouter()
+const emit = defineEmits(['close', 'saved'])
 const formRef = ref(null)
 const saving = ref(false)
-const batchTip = ref('')
+const discarding = ref(false)
 const dupVisible = ref(false)
 const dupList = ref([])
 
@@ -362,6 +361,7 @@ const form = reactive({
   device_type: '', customer_scale: '', expect_purchase_time: '', urgency: '',
   incomplete_owner_id: null, incomplete_deadline: '',
 })
+let cleanForm = JSON.stringify(form)
 
 const rules = {
   /* 客户/公司名称不做前端必填：现场常有「只知道联系人、公司名回头再问」的登记场景，
@@ -418,7 +418,6 @@ const missing = computed(() => {
   if (!form.demand_desc.trim()) m.push('需求描述')
   return m
 })
-const doneCount = computed(() => 7 - missing.value.length)
 
 const contactTypes = [
   { value: 'MOBILE', label: '电话' },
@@ -430,9 +429,13 @@ const contactPlaceholder = computed(() => ({
   EMAIL: 'name@company.com',
   WECHAT: '微信号',
 }[form.contactType] || ''))
+const contactTouched = ref(false)
+const mobileError = computed(() => form.contactType === 'MOBILE' ? leadMobileError(form.contactValue.trim()) : '')
+const contactError = computed(() => contactTouched.value ? mobileError.value : '')
 
 /* 切换类型时清空已填的值：留着会把手机号提交成邮箱 */
 function onContactTypeChange() {
+  contactTouched.value = false
   form.contactValue = ''
 }
 
@@ -467,6 +470,8 @@ const lastCheckedPhone = ref('')
  *  「是不是同一家客户」是必须先回答的那个（决定要不要建线索）。
  *  线索查重在填客户名称时失焦仍会触发，不会漏。 */
 function onContactBlur() {
+  contactTouched.value = true
+  if (mobileError.value) return
   const hitCustomer = checkCustomer()
   if (!hitCustomer) checkDup()
 }
@@ -533,6 +538,12 @@ function confirmIgnore() {
 }
 
 function submit(again) {
+  if (JSON.stringify(form) === cleanForm) return ElMessage.warning('请填写线索资料')
+  contactTouched.value = true
+  if (mobileError.value) {
+    formRef.value?.$el.querySelector('[data-field="contact-value"] input:not([readonly])')?.focus()
+    return
+  }
   /* 粘贴手机号后直接点保存不会触发 blur，查客户就漏了，等于把门槛绕过去了。
      提交前补查一次（同一号码靠 lastCheckedPhone 去重，不会重复弹）。
      命中就停在这里：这一次提交必须等用户回答完「是不是同一客户」。 */
@@ -543,18 +554,25 @@ function submit(again) {
     custDup.visible = true
     return ElMessage.warning('请先确认「疑似已有客户」：是同一客户还是不同客户')
   }
+  if (missing.value.length) {
+    if (!form.incomplete_owner_id) {
+      formRef.value?.$el.querySelector('[data-field="incomplete-owner"]')?.scrollIntoView({ block: 'center' })
+      return ElMessage.warning('存在缺项时必须指定补全责任人')
+    }
+    doSave(again)
+    return
+  }
   formRef.value.validate((ok) => {
     /* 校验失败时把用户带到第一个出错的字段：
        长表单底部点保存，红字全在视野外，看起来就像「按钮没反应」 */
     if (!ok) {
       ElMessage.warning('请先补齐带 * 的必填项')
       nextTick(() => {
-        const first = document.querySelector('.el-form-item.is-error')
+        const first = formRef.value?.$el.querySelector('.el-form-item.is-error')
         if (first) first.scrollIntoView({ behavior: 'smooth', block: 'center' })
       })
       return
     }
-    if (missing.value.length && !form.incomplete_owner_id) return ElMessage.warning('存在缺项时必须指定补全责任人')
     doSave(again)
   })
 }
@@ -582,14 +600,14 @@ function doSave(again) {
   if (r.code !== 200) return ElMessage.warning(r.msg)
   if (!again) {
     ElMessage.success(r.msg)
-    router.push('/lead')
+    emit('saved')
+    emit('close')
     return
   }
 
   /* 连续登记：保存成功后清空客户信息，只保留「同批次不变」的字段。
      清空本身是对的（下一条是另一个客户），但必须让人看得见 ——
      只弹一句「登记成功」然后表单变空，会被当成数据丢了。 */
-  const savedName = form.customerName
   const savedCode = (r.data && r.data.leadCode) || ''
   const keep = {
     /* 来源（含活动）与补全安排属于批次属性：同一场活动登记的线索通常同源、同责任人、同时限 */
@@ -606,12 +624,14 @@ function doSave(again) {
     else if (typeof form[k] === 'number') form[k] = null
   })
   Object.assign(form, { visitType: 'PHONE', ...keep })
+  contactTouched.value = false
   /* 客户查重的结论属于「上一条线索」，连续登记时必须一起清掉，
      否则下一条会被上一条的 customerCode 顶上（batchTip 已提示用户表单被清空） */
   resetCustomerChoice()
   lastCheckedPhone.value = ''
-  batchTip.value = `已保存「${savedName}」${savedCode ? '（' + savedCode + '）' : ''}。表单已清空，来源与补全安排已保留，可以接着登记下一条。`
-  ElMessage.success(r.msg)
+  cleanForm = JSON.stringify(form)
+  emit('saved')
+  ElMessage.success(savedCode ? `已保存 ${savedCode}` : r.msg)
   /* clearValidate 必须等 DOM 同步完再调，否则旧的红字会挂在清空后的字段上；
      清空是程序改值，el-select 会把 change 再抛一次触发异步校验，
      校验结果落在微任务之后，所以再兜一次，避免「已保存却还红着」 */
@@ -620,14 +640,30 @@ function doSave(again) {
     setTimeout(() => {
       if (formRef.value) formRef.value.clearValidate()
     }, 0)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
-    const first = document.querySelector('[data-guide="create-form"] input')
+    const formElement = formRef.value?.$el
+    formElement?.closest('.el-dialog__body')?.scrollTo({ top: 0 })
+    const first = formElement?.querySelector('input')
     if (first) first.focus()
   })
 }
 
-function goBack() {
-  router.push('/lead')
+async function requestClose() {
+  if (saving.value || discarding.value || dupVisible.value || custDup.visible) return
+  if (JSON.stringify(form) === cleanForm) {
+    emit('close')
+    return
+  }
+  discarding.value = true
+  try {
+    await ElMessageBox.confirm('未保存的线索内容将丢失。', '放弃新增线索？', {
+      type: 'warning', confirmButtonText: '放弃', cancelButtonText: '继续编辑',
+    })
+    emit('close')
+  } catch {
+    return
+  } finally {
+    discarding.value = false
+  }
 }
 
 onMounted(() => {
@@ -638,27 +674,27 @@ onMounted(() => {
 
 <style scoped>
 /* 联系方式：类型下拉固定宽度，输入框吃掉剩余空间 */
-.batch-tip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-  padding: 9px 12px;
-  border-radius: 8px;
-  background: #f0f9eb;
-  color: #529b2e;
-  font-size: 13px;
-  line-height: 18px;
+.create-form > .el-divider:first-child {
+  margin-top: 12px;
 }
-.batch-tip__text {
-  flex: 1;
-  min-width: 0;
+.create-form :deep(.el-form-item__label) {
+  margin-bottom: 4px;
+}
+.source-field {
+  width: 100%;
 }
 .contact-row {
   display: flex;
   gap: 8px;
   width: 100%;
+}
+[data-field="contact-value"] :deep(.el-form-item__error) {
+  position: static;
+  flex: 0 0 100%;
+  width: 100%;
+  line-height: 1.4;
+  white-space: normal;
+  word-break: break-word;
 }
 .contact-row__type {
   flex: 0 0 92px;
@@ -690,13 +726,6 @@ onMounted(() => {
   color: var(--c-warn-text);
   font-size: 13px;
   line-height: 20px;
-}
-.footer {
-  margin-top: 8px;
-  padding-top: 16px;
-  border-top: 1px solid #ebeef5;
-  display: flex;
-  gap: 8px;
 }
 .cfg-link {
   margin-left: 6px;

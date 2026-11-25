@@ -6,7 +6,6 @@ import ApprovalProgress from './ApprovalProgress.vue'
  */
 import Workbench from './Workbench.vue'
 import LeadPool from './LeadPool.vue'
-import LeadCreate from './LeadCreate.vue'
 import LeadImport from './LeadImport.vue'
 import OpLogList from './OpLogList.vue'
 import InboundConfig from './InboundConfig.vue'
@@ -37,7 +36,6 @@ import StaffManage from './StaffManage.vue'
 export default {
   Workbench,
   LeadPool,
-  LeadCreate,
   LeadImport,
   OpLogList,
   InboundConfig,

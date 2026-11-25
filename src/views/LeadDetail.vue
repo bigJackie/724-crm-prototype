@@ -58,6 +58,39 @@
         />
 
       </div>
+      <dl class="lead-profile">
+        <div>
+          <dt>来源渠道</dt>
+          <dd>{{ [lead.sourceL1Name, lead.sourceL2Name, lead.activityName].filter(Boolean).join(' / ') || '—' }}</dd>
+        </div>
+        <div><dt>所属行业</dt><dd>{{ lead.industryName || '—' }}</dd></div>
+        <div><dt>省 / 市</dt><dd>{{ [lead.provinceName, lead.cityName].filter(Boolean).join(' / ') || '—' }}</dd></div>
+        <div><dt>联系人</dt><dd>{{ lead.contactName || '—' }}</dd></div>
+        <div>
+          <dt>联系方式</dt>
+          <dd v-if="lead.contactMobile || lead.contactEmail || lead.wechatId" class="lead-profile__contact">
+            <span v-if="lead.contactMobile">{{ lead.contactMobile }}</span>
+            <span v-if="lead.contactEmail">{{ lead.contactEmail }}</span>
+            <span v-if="lead.wechatId">微信：{{ lead.wechatId }}</span>
+          </dd>
+          <dd v-else>—</dd>
+        </div>
+        <div><dt>获取时间</dt><dd>{{ lead.acquisition_time || '—' }}</dd></div>
+      </dl>
+      <dl class="lead-progress">
+        <div>
+          <dt>当前负责人</dt>
+          <dd>{{ lead.ownerName || '未分配' }}</dd>
+        </div>
+        <div>
+          <dt>最近跟进</dt>
+          <dd>{{ lead.lastFollowTime || '—' }}</dd>
+        </div>
+        <div>
+          <dt>下次跟进</dt>
+          <dd>{{ lead.nextFollowTime || '—' }}</dd>
+        </div>
+      </dl>
     </el-card>
 
     <el-row :gutter="12">
@@ -66,24 +99,13 @@
         <el-card shadow="never" class="mb12" data-guide="detail-basic">
           <template #header><span class="card-head__title">基本信息</span></template>
           <el-descriptions :column="2" border size="small">
-            <el-descriptions-item label="联系人">{{ lead.contactName || '—' }}</el-descriptions-item>
-            <el-descriptions-item label="联系电话">{{ lead.contactMobile || '—' }}</el-descriptions-item>
-            <el-descriptions-item label="邮箱">{{ lead.contactEmail || '—' }}</el-descriptions-item>
-            <el-descriptions-item label="微信号">{{ lead.wechatId || '—' }}</el-descriptions-item>
             <el-descriptions-item label="统一社会信用代码">{{ lead.credit_code || '—' }}</el-descriptions-item>
             <el-descriptions-item label="接待单号">{{ lead.reception_no || '—' }}</el-descriptions-item>
             <el-descriptions-item label="呼叫时间">{{ lead.call_time || '—' }}</el-descriptions-item>
             <el-descriptions-item label="订单号">{{ lead.order_no || '—' }}</el-descriptions-item>
             <el-descriptions-item label="客户档案">{{ lead.client_code || '未建档' }}</el-descriptions-item>
-            <el-descriptions-item label="一级来源">{{ lead.sourceL1Name || '—' }}</el-descriptions-item>
-            <el-descriptions-item label="二级来源">{{ lead.sourceL2Name || '—' }}</el-descriptions-item>
-            <el-descriptions-item label="关联活动">{{ lead.activityName || '—' }}</el-descriptions-item>
-            <el-descriptions-item label="获取时间">{{ lead.acquisition_time || '—' }}</el-descriptions-item>
-            <el-descriptions-item label="所属行业">{{ lead.industryName || '—' }}</el-descriptions-item>
             <el-descriptions-item label="客户类型">{{ lead.customerTypeName || '—' }}</el-descriptions-item>
-            <el-descriptions-item label="区域">{{ [lead.provinceName, lead.cityName].filter(Boolean).join(' ') || '—' }}</el-descriptions-item>
             <el-descriptions-item label="详细地址">{{ lead.area || '—' }}</el-descriptions-item>
-            <el-descriptions-item label="负责人">{{ lead.ownerName || '未分配' }}</el-descriptions-item>
             <el-descriptions-item label="意向度">{{ lead.intentLevelName || '—' }}</el-descriptions-item>
             <el-descriptions-item label="设备类型">{{ lead.device_type || '—' }}</el-descriptions-item>
             <el-descriptions-item label="客户规模">{{ lead.customer_scale || '—' }}</el-descriptions-item>
@@ -94,7 +116,6 @@
               <span :class="lead.firstFollowOverdue ? 'overdue' : ''">{{ lead.first_follow_deadline || '—' }}</span>
             </el-descriptions-item>
             <el-descriptions-item label="首次跟进">{{ lead.first_follow_time || '—' }}</el-descriptions-item>
-            <el-descriptions-item label="下次跟进">{{ lead.nextFollowTime || '—' }}</el-descriptions-item>
             <el-descriptions-item label="录入人">{{ lead.create_by_name }}</el-descriptions-item>
             <el-descriptions-item label="录入时间">{{ lead.createTime }}</el-descriptions-item>
             <el-descriptions-item label="客户需求" :span="2">{{ lead.demand_desc || '—' }}</el-descriptions-item>
@@ -106,38 +127,35 @@
         </el-card>
 
         <!-- 跟进时间线 -->
-        <el-card shadow="never" class="mb12" data-guide="detail-follow">
-          <template #header>
-            <div class="card-head">
-              <span class="card-head__title">跟进记录（{{ follows.length }}）</span>
-            </div>
-          </template>
-          <el-empty v-if="!follows.length" description="还没有跟进记录" :image-size="70" />
-          <el-timeline v-else>
-            <el-timeline-item
-              v-for="f in shownFollows"
-              :key="f.log_id"
-              :timestamp="f.followTime"
-              placement="top"
-              :type="isValidResult(f.followResult) ? 'success' : 'primary'"
-            >
-              <div class="tl">
-                <div class="tl__head">
-                  <b>{{ f.operatorName }}</b>
-                  <el-tag size="small" effect="plain">{{ f.followMode }}</el-tag>
-                  <el-tag size="small" :type="isValidResult(f.followResult) ? 'success' : 'info'" effect="plain">{{ f.followResult }}</el-tag>
-                  <span v-if="f.durationMinutes" class="muted">{{ f.durationMinutes }} 分钟</span>
-                </div>
-                <div class="tl__body">{{ f.content }}</div>
-                <div v-if="f.customer_demand" class="tl__field"><span class="muted">客户需求：</span>{{ f.customer_demand }}</div>
-                <div v-if="f.nextPlan" class="tl__field"><span class="muted">下一步：</span>{{ f.nextPlan }}</div>
-                <div v-if="f.nextFollowTime" class="tl__field"><span class="muted">下次跟进：</span>{{ f.nextFollowTime }}</div>
-              </div>
-            </el-timeline-item>
-          </el-timeline>
-          <div v-if="isMarketRole && follows.length > 1" class="muted fold-tip">
-            当前仅显示最新一条，其余 {{ follows.length - 1 }} 条已折叠。
-          </div>
+        <el-card shadow="never" class="mb12 lead-history" data-guide="detail-follow">
+          <el-collapse :key="lead.leadId" class="lead-history__collapse">
+            <el-collapse-item name="follow">
+              <template #title><span class="card-head__title">跟进记录（{{ shownFollows.length }}）</span></template>
+              <el-empty v-if="!follows.length" description="还没有跟进记录" :image-size="70" />
+              <el-timeline v-else>
+                <el-timeline-item
+                  v-for="f in shownFollows"
+                  :key="f.log_id"
+                  :timestamp="f.followTime"
+                  placement="top"
+                  :type="isValidResult(f.followResult) ? 'success' : 'primary'"
+                >
+                  <div class="tl">
+                    <div class="tl__head">
+                      <b>{{ f.operatorName }}</b>
+                      <el-tag size="small" effect="plain">{{ f.followMode }}</el-tag>
+                      <el-tag size="small" :type="isValidResult(f.followResult) ? 'success' : 'info'" effect="plain">{{ f.followResult }}</el-tag>
+                      <span v-if="f.durationMinutes" class="muted">{{ f.durationMinutes }} 分钟</span>
+                    </div>
+                    <div class="tl__body">{{ f.content }}</div>
+                    <div v-if="f.customer_demand" class="tl__field"><span class="muted">客户需求：</span>{{ f.customer_demand }}</div>
+                    <div v-if="f.nextPlan" class="tl__field"><span class="muted">下一步：</span>{{ f.nextPlan }}</div>
+                    <div v-if="f.nextFollowTime" class="tl__field"><span class="muted">下次跟进：</span>{{ f.nextFollowTime }}</div>
+                  </div>
+                </el-timeline-item>
+              </el-timeline>
+            </el-collapse-item>
+          </el-collapse>
         </el-card>
       </el-col>
 
@@ -420,7 +438,7 @@
               <el-option
                 v-for="o in openOpps"
                 :key="o.oppId"
-                :label="`${o.opp_no} · ${o.opp_name}`"
+                :label="`${o.opp_no} · ${o.opp_name}（${o.stageName || o.stage}｜${o.ownerName || '未分配'}）`"
                 :value="o.oppId"
               />
             </el-select>
@@ -1099,6 +1117,49 @@ onMounted(() => {
   font-size: 16px;
   font-weight: 600;
 }
+.lead-profile {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 24px;
+  margin: 12px 0 0;
+  padding: 12px 14px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: var(--c-radius-xs);
+}
+.lead-profile dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+.lead-profile__contact {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+@media (max-width: 900px) {
+  .lead-profile { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .lead-profile { grid-template-columns: minmax(0, 1fr); }
+}
+.lead-progress {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 36px;
+  margin: 12px 0 0;
+  padding: 12px 14px;
+  border-radius: var(--c-radius-xs);
+  background: var(--el-fill-color-light);
+}
+.lead-profile dt,
+.lead-progress dt {
+  color: var(--c-muted);
+  font-size: 12px;
+}
+.lead-progress dd {
+  margin: 4px 0 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
 .actions {
   display: flex;
   align-items: center;
@@ -1137,10 +1198,14 @@ onMounted(() => {
   color: #606266;
   margin-top: 2px;
 }
-.fold-tip {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px dashed #ebeef5;
+.lead-history :deep(.el-card__body) {
+  padding-block: 0;
+}
+.lead-history__collapse {
+  --el-collapse-border-color: transparent;
+}
+.lead-history__collapse :deep(.el-collapse-item__content) {
+  padding: 12px 0;
 }
 .two {
   display: flex;

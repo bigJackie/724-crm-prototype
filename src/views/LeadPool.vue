@@ -1,8 +1,9 @@
 <template>
   <div>
+    <LeadCreate v-if="createOpen" @saved="load" @close="closeCreate" />
     <!-- 筛选 -->
     <el-card shadow="never" class="mb12" data-guide="pool-filter">
-      <el-form :inline="true" size="default" class="filter">
+      <el-form :inline="true" size="small" class="filter">
         <el-form-item label="一级来源">
           <el-select v-model="query.source_l1" placeholder="全部" clearable style="width: 150px" @change="onL1Change">
             <el-option v-for="d in enums.sourceL1" :key="d.value" :label="d.label" :value="d.value" />
@@ -77,52 +78,45 @@
       <template #header>
         <div class="card-head card-head--end">
           <div class="head-actions" data-guide="pool-toolbar">
-            <el-button type="primary" :icon="Plus" :disabled="!can('lead.create')" @click="goCreate">新增线索</el-button>
             <el-button :icon="Download" :loading="exporting" :disabled="!can('lead.export')" @click="doExport">导出</el-button>
-            <el-button :icon="Upload" :disabled="!can('lead.import')" @click="doMigrate">导入 1.0 存量</el-button>
-            <el-button :icon="Share" :disabled="!selection.length || !can('lead.assign')" @click="openBatchAssign">
+            <el-button v-if="can('lead.assign')" :icon="Share" :disabled="!selection.length" @click="openBatchAssign">
               批量分配{{ selection.length ? `（${selection.length}）` : '' }}
             </el-button>
+            <el-popover placement="bottom-end" :width="220" trigger="click">
+              <template #reference><el-button :icon="Operation">列设置</el-button></template>
+              <el-checkbox-group v-model="visibleCols" class="col-list">
+                <el-checkbox v-for="c in optionalCols" :key="c.key" :value="c.key">{{ c.label }}</el-checkbox>
+              </el-checkbox-group>
+            </el-popover>
+            <el-button v-if="can('lead.create')" type="primary" :icon="Plus" @click="goCreate">新增线索</el-button>
           </div>
         </div>
       </template>
 
-      <!-- 列设置：18 列全铺在 1330px 里必然挤压，默认只给 10 列，其余按需打开 -->
-      <div class="col-bar">
-        <el-popover placement="bottom-end" :width="220" trigger="click">
-          <template #reference>
-            <el-button link type="primary" :icon="Operation">列设置</el-button>
-          </template>
-          <el-checkbox-group v-model="visibleCols" class="col-list">
-            <el-checkbox v-for="c in optionalCols" :key="c.key" :value="c.key">{{ c.label }}</el-checkbox>
-          </el-checkbox-group>
-        </el-popover>
-      </div>
-
       <el-table highlight-current-row :data="rows" size="small" border row-key="leadId" v-loading="loading" data-guide="pool-table" @selection-change="onSelectionChange">
-        <el-table-column type="selection" width="42" :selectable="(r) => r.status === 'PENDING_ASSIGN'" />
-        <el-table-column label="线索编号" width="96">
-          <template #default="{ row }"><span class="mono">{{ row.leadCode }}</span></template>
+        <el-table-column v-if="can('lead.assign')" type="selection" width="42" :selectable="(r) => r.status === 'PENDING_ASSIGN'" />
+        <el-table-column label="客户 / 行业 / 区域" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">
+            <div class="lead-cell-main"><LeadNameCell :row="row" /></div>
+            <div v-if="row.industryName" class="lead-cell-industry">{{ row.industryName }}</div>
+            <div v-if="row.provinceName || row.cityName" class="lead-cell-sub">{{ [row.provinceName, row.cityName].filter(Boolean).join(' ') }}</div>
+          </template>
         </el-table-column>
-        <el-table-column label="客户/公司名称" min-width="180" show-overflow-tooltip>
-          <template #default="{ row }"><LeadNameCell :row="row" /></template>
-        </el-table-column>
-        <el-table-column prop="contactName" label="联系人" width="76" show-overflow-tooltip />
-        <el-table-column prop="contactMobile" label="联系电话" width="112" />
+        <el-table-column label="线索编号" width="112" prop="leadCode" class-name="mono" show-overflow-tooltip />
         <el-table-column label="一级来源" width="104">
           <template #default="{ row }">{{ row.sourceL1Name || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="联系人 / 电话" width="130" show-overflow-tooltip>
+          <template #default="{ row }">
+            <div>{{ row.contactName || '—' }}</div>
+            <div v-if="row.contactMobile" class="lead-cell-sub">{{ row.contactMobile }}</div>
+          </template>
         </el-table-column>
         <el-table-column v-if="show('sourceL2')" label="二级来源" width="112">
           <template #default="{ row }">{{ row.sourceL2Name || '—' }}</template>
         </el-table-column>
         <el-table-column v-if="show('activity')" label="关联活动" width="160" show-overflow-tooltip>
           <template #default="{ row }">{{ row.activityName || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="行业" width="96">
-          <template #default="{ row }">{{ row.industryName || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="区域" width="108" show-overflow-tooltip>
-          <template #default="{ row }">{{ [row.provinceName, row.cityName].filter(Boolean).join(' ') || '—' }}</template>
         </el-table-column>
         <el-table-column v-if="show('customerType')" label="客户类型" width="100">
           <template #default="{ row }">{{ row.customerTypeName || '—' }}</template>
@@ -132,7 +126,7 @@
             <el-tag size="small" :type="row.statusTagType">{{ row.statusName }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="show('oppFlag')" label="商机判断" width="100" align="center">
+        <el-table-column label="商机判断" width="100" align="center">
           <template #default="{ row }">
             <span :class="row.opportunity_flag === 1 ? 'ok' : 'muted'">{{ row.oppFlagName || '—' }}</span>
           </template>
@@ -203,7 +197,7 @@
       </el-form>
       <template #footer>
         <el-button @click="assignVisible = false">取消</el-button>
-        <el-button type="primary" @click="doAssign">{{ assignForm.batch ? '确认分配' : '分配' }}确定分配</el-button>
+        <el-button type="primary" @click="doAssign">{{ assignForm.batch ? '确认分配' : '确定分配' }}</el-button>
       </template>
     </el-dialog>
 
@@ -230,12 +224,13 @@
 
 <script setup>
 import { canCap } from '@/permissions'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Search, Refresh, Plus, Upload, Share, Operation, Download } from '@element-plus/icons-vue'
+import { Search, Refresh, Plus, Share, Operation, Download } from '@element-plus/icons-vue'
 import Mock, { toExportAoa, EXPORT_FIELDS } from '@/mock'
 import LeadNameCell from './components/LeadNameCell.vue'
+import LeadCreate from './LeadCreate.vue'
 import * as XLSX from 'xlsx'
 
 const router = useRouter()
@@ -254,13 +249,18 @@ const total = ref(0)
 const loading = ref(false)
 const selection = ref([])
 const exporting = ref(false)
+const createOpen = ref(false)
+
+watch(() => route.query.create === '1', (requested, wasRequested) => {
+  if (requested && can('lead.create')) createOpen.value = true
+  else if (wasRequested) createOpen.value = false
+}, { immediate: true })
 
 /* 可选列：默认关闭，勾上才显示。18 列全开在 1330px 容器里会被压成一条缝 */
 const optionalCols = [
   { key: 'sourceL2', label: '二级来源' },
   { key: 'activity', label: '关联活动' },
   { key: 'customerType', label: '客户类型' },
-  { key: 'oppFlag', label: '商机判断' },
   { key: 'lastFollow', label: '最近跟进' },
   { key: 'firstFollow', label: '首跟时限' },
   { key: 'creator', label: '录入人' },
@@ -344,7 +344,15 @@ function onSelectionChange(v) {
 }
 
 function goCreate() {
-  router.push({ path: '/lead', query: { tab: 'create' } })
+  if (can('lead.create')) createOpen.value = true
+}
+
+function closeCreate() {
+  createOpen.value = false
+  if (route.query.create !== '1') return
+  const queryWithoutCreate = { ...route.query }
+  delete queryWithoutCreate.create
+  router.replace({ path: route.path, query: queryWithoutCreate, hash: route.hash })
 }
 function goDetail(row) {
   router.push({ name: 'lead-detail', params: { id: row.leadId } })
@@ -459,21 +467,6 @@ function doExport() {
   }
 }
 
-function doMigrate() {
-  ElMessageBox.confirm(
-    '将从 1.0 线索读取存量数据并映射为 2.0 的 9 态。1.0 数据不会被修改，可重复执行（已存在的会跳过）。',
-    '导入 1.0 存量',
-    { type: 'info' }
-  )
-    .then(() => {
-      const r = Mock.migrateFromV1({ convertedTarget: 'CONVERTED' })
-      if (r.code !== 200) return ElMessage.warning(r.msg)
-      ElMessage.success(r.msg)
-      load()
-    })
-    .catch(() => {})
-}
-
 /* 工作台点指标会带 ?status=xxx / ?firstFollowOverdue=true 跳进来，
    这里必须接住 —— 否则「点击可直接处理」只跳页不筛选，用户还得自己再选一遍 */
 function applyRouteQuery() {
@@ -510,7 +503,25 @@ onMounted(() => {
 .head-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
+}
+.head-actions > :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+.lead-cell-main {
+  font-weight: 600;
+}
+.lead-cell-industry {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.lead-cell-sub {
+  color: var(--c-muted);
+  font-size: 12px;
+  line-height: 1.4;
 }
 .ok {
   color: #67c23a;
@@ -536,11 +547,6 @@ onMounted(() => {
 }
 .card-head--end {
   justify-content: flex-end;
-}
-.col-bar {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 10px;
 }
 .col-list {
   display: flex;

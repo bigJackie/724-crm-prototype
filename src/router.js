@@ -48,12 +48,18 @@ const router = createRouter({
    这里按模块拦截 —— 详情页继承宿主模块的权限（/lead/:id 属于 lead）。
    注意：这里只挡界面，真正的数据拦截在 mock 层的 scopeFilter 与 getLead。 */
 router.beforeEach((to) => {
+  if (to.path === '/lead' && to.query.tab === 'create') {
+    return { path: '/lead', query: { ...to.query, tab: 'pool', create: '1' }, hash: to.hash, replace: true }
+  }
   if (to.path === '/opportunity' && to.query.tab === 'quotes') {
     const {tab, ...query} = to.query
     return {path:'/quotes',query,replace:true}
   }
   if (to.path === '/report' && ['opportunity', 'quote'].includes(to.query.tab)) {
     return { path: '/salesReport', query: to.query, hash: to.hash, replace: true }
+  }
+  if (to.path === '/settings' && ['dict', 'inbound'].includes(to.query.tab)) {
+    return { path: '/marketSettings', query: to.query, hash: to.hash, replace: true }
   }
   const moduleKey = to.meta && to.meta.moduleKey
   if (!moduleKey) return true

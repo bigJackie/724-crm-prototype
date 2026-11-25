@@ -8,6 +8,7 @@ import {quotes} from './quote-data.js'
  *  3. 幂等：状态不满足即拒，重复点同一个按钮不会产生第二条记录
  */
 import {pipelineView,filterPipelineRows} from '../lib/opportunity/pipeline.js'
+import { leadMobileError } from '../lib/lead-mobile.js'
 import {
   LEAD_STATUS,
   STATUS_MAP,
@@ -197,13 +198,13 @@ const regionName = (code) => {
 /* ============================================================
  * 字段校验：金额、时间、联系方式
  * ============================================================ */
-const MOBILE_RE = /^1[3-9]\d{9}$/
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 const AMOUNT_MAX = 1e9 // 10 亿，超过基本是误输入
 
 /** 返回错误文案或空串 */
 const checkContact = (mobile, email) => {
-  if (mobile && !MOBILE_RE.test(String(mobile))) return '手机号格式不对（应为 11 位，以 1 开头）'
+  const mobileError = leadMobileError(mobile)
+  if (mobileError) return mobileError
   if (email && !EMAIL_RE.test(String(email))) return '邮箱格式不对'
   return ''
 }
@@ -615,7 +616,7 @@ export function missingFields(l) {
 }
 
 /** 按当前用户角色裁剪可见范围（原型模拟，不是鉴权；真后端必须用行级权限） */
-function scopeFilter(rows, me) {
+export function scopeFilter(rows, me) {
   if (!me) return rows
   /* 部门成员 id：本部门 = STAFF 里同 dept 的人。真后端应由组织架构接口给，这里按静态表反查 */
   const deptIds = (dept) => STAFF.filter((x) => x.dept === dept).map((x) => Number(x.userId))
@@ -2572,72 +2573,6 @@ export function autoSettle() {
     code: 200,
     msg: details.length ? `已自动处理 ${details.length} 条` : '无需处理',
     data: { settled: details.length, details },
-  }
-}
-
-/* ============================================================
- * 1.0 存量迁移
- * ============================================================ */
-export function migrateFromV1(opts) {
-  const data = opts || {}
-  const convertedTarget = data.convertedTarget || 'CONVERTED'
-  // 1.0 五态 → 2.0 九态。1.0 的「已转化」= 生成客户档案，不等于成交 → 默认迁 CONVERTED
-  const MAP = { 1: 'PENDING_ASSIGN', 2: 'FOLLOWING', 3: 'FOLLOWING', 4: convertedTarget, 5: 'INVALID_CLOSED' }
-  const V1 = [
-    { leadId: 99001, customerName: '（1.0 存量）华兴云计算', contactName: '张伟', contactMobile: '13700000001', leadStatus: 1, leadSource: '接待大厅', ownerName: '', createTime: '2026-09-28 10:00:00' },
-    { leadId: 99002, customerName: '（1.0 存量）云帆网络', contactName: '李娜', contactMobile: '13700000002', leadStatus: 2, leadSource: '展会', ownerName: '卢聪', createTime: '2026-09-29 11:00:00' },
-    { leadId: 99003, customerName: '（1.0 存量）瑞达信息', contactName: '王强', contactMobile: '13700000003', leadStatus: 3, leadSource: '转介绍', ownerName: '陈志远', createTime: '2026-09-30 14:00:00' },
-    { leadId: 99004, customerName: '（1.0 存量）恒信科技', contactName: '刘敏', contactMobile: '13700000004', leadStatus: 4, leadSource: '官网留资', ownerName: '卢聪', createTime: '2026-10-08 09:00:00' },
-    { leadId: 99005, customerName: '（1.0 存量）正邦数码', contactName: '陈刚', contactMobile: '13700000005', leadStatus: 5, leadSource: '手工新增', ownerName: '', createTime: '2026-10-10 15:00:00' },
-  ]
-  let created = 0
-  let skipped = 0
-  V1.forEach((v) => {
-    if (leads.some((l) => Number(l.leadId) === Number(v.leadId))) {
-      skipped += 1
-      return
-    }
-    const owner = STAFF.find((s) => s.name === v.ownerName)
-    const status = MAP[v.leadStatus] || 'PENDING_ASSIGN'
-    const row = {
-      ...clone(leads[0]),
-      leadId: v.leadId,
-      customerName: v.customerName,
-      contactName: v.contactName,
-      contactMobile: v.contactMobile,
-      status,
-      source_l1: 'UNKNOWN',
-      source_l2: '',
-      leadSource: v.leadSource,
-      owner_user_id: owner ? owner.userId : null,
-      ownerName: v.ownerName,
-      accept_status: owner ? 1 : 0,
-      acquisition_time: v.createTime,
-      createTime: v.createTime,
-      create_by: 1001,
-      create_by_name: '贝佳俊',
-      customer_type: '',
-      // 1.0 无这两列：留空不猜（猜错会污染后续按客户类型的统计）
-      reception_no: '',
-      demand_desc: '（1.0 迁移，原始需求描述未留存）',
-      industry: '',
-      province_code: '',
-      city_code: '',
-      deleted: 0,
-      remark: '由 1.0 线索迁移',
-    }
-    if (status === 'INVALID_CLOSED') row.close_reason = 'LOST'
-    if (status === 'FOLLOWING' && owner) row.first_follow_deadline = v.createTime
-    leads.push(row)
-    applyStatus(row, 'CREATE', { reason: '1.0 迁移', operator: { userId: 0, name: '系统' }, toStatus: status })
-    created += 1
-  })
-  /* 迁移会改动线索与字典的对应关系，派生缓存必须重算（本期唯一缓存就是来源标签） */
-  invalidateSourceLabel()
-  return {
-    code: 200,
-    msg: `迁移完成：新增 ${created} 条，跳过 ${skipped} 条（已存在）`,
-    data: { created, skipped, convertedTarget },
   }
 }
 

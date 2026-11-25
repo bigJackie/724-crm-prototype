@@ -31,7 +31,6 @@ export const MODULES = [
     desc: '线索登记、查重与来源归因',
     tabs: [
       { key: 'pool', label: '线索池', view: 'LeadPool' },
-      { key: 'create', label: '线索登记', view: 'LeadCreate' },
       { key: 'import', label: '批量导入', view: 'LeadImport', phase: 'P1' },
     ],
   },
@@ -103,9 +102,17 @@ export const MODULES = [
     ],
   },
   {
+    key: 'activity',
+    group: 'market',
+    title: '市场活动',
+    icon: 'Flag',
+    desc: '活动的建立与线索归因，支撑渠道报表的活动维度',
+    tabs: [{ key: 'list', label: '活动管理', view: 'ActivityList' }],
+  },
+  {
     key: 'report',
-    group: 'analysis',
-    title: '报表分析',
+    group: 'market',
+    title: '市场分析',
     icon: 'DataLine',
     desc: '线索、渠道、跟进与转化漏斗',
     tabs: [
@@ -116,24 +123,25 @@ export const MODULES = [
     ],
   },
   {
-    key: 'activity',
+    key: 'marketSettings',
     group: 'market',
-    title: '市场活动',
-    icon: 'Flag',
-    desc: '活动的建立与线索归因，支撑渠道报表的活动维度',
-    tabs: [{ key: 'list', label: '活动管理', view: 'ActivityList' }],
+    title: '线索与渠道设置',
+    icon: 'Setting',
+    desc: '线索字典、时限规则与进线接入',
+    tabs: [
+      { key: 'dict', label: '字典与规则', view: 'Settings' },
+      { key: 'inbound', label: '进线接入', view: 'InboundConfig', phase: 'P1' },
+    ],
   },
   {
     key: 'settings',
     group: 'system',
     title: '系统配置',
     icon: 'Setting',
-    desc: '字典维护、时限规则与操作日志',
+    desc: '账号、角色与操作日志',
     tabs: [
-      { key: 'dict', label: '字典与规则', view: 'Settings' },
       { key: 'staff', label: '账号与角色', view: 'StaffManage' },
       { key: 'oplog', label: '操作日志', view: 'OpLogList', phase: 'P1' },
-      { key: 'inbound', label: '进线接入', view: 'InboundConfig', phase: 'P1' },
     ],
   },
 ]

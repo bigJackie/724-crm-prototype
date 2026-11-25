@@ -61,8 +61,8 @@ export const MODULE_ROLES = {
   report: REPORT_ROLES,
   salesReport: REPORT_ROLES,
   activity: MARKET,
-  /* 配置：管理员 + 市场部人员（后者只维护「来源」类字典，见 CAP_ROLES.dict.source） */
-  settings: ['SUPER_ADMIN', 'MARKET_ADMIN', 'SALES_DIRECTOR', 'MARKET_STAFF'],
+  marketSettings: [...MARKET, 'SALES_DIRECTOR'],
+  settings: [...DEPT_ADMIN, 'MARKET_STAFF'],
 }
 
 const QUOTE_REPORT_ROLES = REPORT_ROLES.filter(role => QUOTE_VIEW_ROLES.includes(role))
@@ -80,7 +80,7 @@ export const TAB_ROLES = {
   /* 账号：二级管理员管本部门账号，所以部门负责人也能进（数据范围由 mock 层限制） */
   'settings.staff': DEPT_ADMIN,
   /* 进线接入属渠道接入，市场部负责人可配 */
-  'settings.inbound': ['SUPER_ADMIN', 'MARKET_ADMIN'],
+  'marketSettings.inbound': ['SUPER_ADMIN', 'MARKET_ADMIN'],
   /* 客户档案：宿主模块是「线索管理」（MARKET_STAFF 无 opportunity 权限，
      放商机模块会让建档的人自己看不到客户档案）。
      ★ 键就是 menu.js 里页签的完整 key：'customer.list'（带模块前缀的写法）。
