@@ -23,7 +23,6 @@
       style="width: 100%"
       @update:model-value="onChange"
     />
-    <div v-if="tip" class="src-cascader__tip">{{ tip }}</div>
   </div>
 </template>
 
@@ -64,22 +63,6 @@ const options = computed(() =>
    默认点击父节点只展开不选中，用户会觉得「点了没反应」。 */
 const cascaderProps = { expandTrigger: 'hover', checkStrictly: true, checkOnClickNode: true }
 
-/** 已选完整路径的说明文字：让「我到底选了哪一层」可见，而不是只看最后一级 */
-const tip = computed(() => {
-  const v = props.modelValue || []
-  if (!v.length) return ''
-  const l1 = (props.l1 || []).find((x) => x.value === v[0])
-  const l2 = (props.l2 || []).find((x) => x.value === v[1])
-  const actVal = v[2]
-  const act = actVal ? (props.activities || []).find((x) => ACT + x.activity_id === actVal) : null
-  if (!l1) return ''
-  const parts = [l1.label]
-  if (l2) parts.push(l2.label)
-  if (act) parts.push(act.activity_name)
-  const depth = parts.length === 1 ? '仅选到一级，建议补到二级来源' : '已定位到' + (parts.length === 2 ? '二级来源' : '具体活动')
-  return parts.join(' / ') + ' · ' + depth
-})
-
 function onChange(val) {
   const arr = Array.isArray(val) ? val.slice() : []
   /* 只保留到二级，活动单独带出去：存储层是三个字段，不是数组 */
@@ -97,10 +80,4 @@ function onChange(val) {
 </script>
 
 <style scoped>
-.src-cascader__tip {
-  margin-top: 4px;
-  font-size: 12px;
-  line-height: 16px;
-  color: #909399;
-}
 </style>

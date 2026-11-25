@@ -8,7 +8,7 @@
         </div>
       </template>
 
-      <el-tabs v-model="tab" class="sub-tabs" data-guide="my-tabs" @tab-change="load">
+      <el-tabs v-model="tab" class="sub-tabs" data-guide="my-tabs" @tab-change="page.pageNum = 1; load()">
         <el-tab-pane name="PENDING_ACCEPT">
           <template #label>待接收<span class="tab-badge" v-if="counts.PENDING_ACCEPT">{{ counts.PENDING_ACCEPT }}</span></template>
         </el-tab-pane>
@@ -22,32 +22,31 @@
 
       <el-empty v-if="!rows.length" :description="emptyText" :image-size="80" />
       <el-table highlight-current-row v-else :data="rows" size="small" border data-guide="my-list">
-        <el-table-column prop="leadCode" label="线索编号" width="98" />
-        <el-table-column label="客户/公司" min-width="200" show-overflow-tooltip>
-          <template #default="{ row }"><LeadNameCell :row="row" /></template>
+        <el-table-column prop="leadCode" label="线索编号" width="90" />
+        <el-table-column label="客户 / 联系人" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">
+            <div><LeadNameCell :row="row" /></div>
+            <div class="cell-sub">{{ [row.contactName, row.contactMobile].filter(Boolean).join(' · ') || '—' }}</div>
+          </template>
         </el-table-column>
-        <el-table-column prop="contactName" label="联系人" width="85" />
-        <el-table-column prop="contactMobile" label="电话" width="118" />
-        <el-table-column label="状态" width="96">
+        <el-table-column label="状态 / 首跟" width="120">
           <template #default="{ row }">
             <el-tag size="small" :type="row.statusTagType">{{ row.statusName }}</el-tag>
+            <div class="cell-sub" :class="{ danger: row.firstFollowOverdue }">{{ row.first_follow_deadline || '未设首跟时限' }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="商机判断" width="98">
+        <el-table-column label="商机判断" width="88">
           <template #default="{ row }">{{ row.oppFlagName || '—' }}</template>
         </el-table-column>
-        <el-table-column label="首跟时限" width="150">
-          <template #default="{ row }">
-            <span :class="row.firstFollowOverdue ? 'danger' : ''">{{ row.first_follow_deadline || '—' }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="最近跟进" width="150">
+        <el-table-column label="最近跟进" width="130">
           <template #default="{ row }">{{ row.lastFollowTime || '—' }}</template>
         </el-table-column>
-        <el-table-column label="下次跟进" width="150">
-          <template #default="{ row }">{{ row.nextFollowTime || '—' }}</template>
+        <el-table-column label="下次跟进" width="130">
+          <template #default="{ row }">
+            <span :class="{ danger: row.nextFollowTime && row.nextFollowTime < now }">{{ row.nextFollowTime || '—' }}</span>
+          </template>
         </el-table-column>
-        <el-table-column label="操作" width="230" fixed="right">
+        <el-table-column label="操作" width="210" fixed="right">
           <template #default="{ row }">
             <el-button v-if="row.actions.ACCEPT" link type="primary" @click="doAccept(row)">接收</el-button>
             <el-button v-if="row.actions.RETURN" link type="danger" @click="openReturn(row)">退回</el-button>
@@ -57,6 +56,18 @@
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination
+        v-if="rows.length"
+        class="pager"
+        background
+        layout="total, sizes, prev, pager, next"
+        :total="total"
+        v-model:current-page="page.pageNum"
+        v-model:page-size="page.pageSize"
+        :page-sizes="[10, 20, 50]"
+        @current-change="load"
+        @size-change="load"
+      />
     </el-card>
 
     <!-- 退回 -->
@@ -160,7 +171,9 @@ const enums = ref({ followModes: [], followResults: [], intentLevels: [], leadSt
 const me = ref({})
 const tab = ref('PENDING_ACCEPT')
 const rows = ref([])
+const total = ref(0)
 const counts = ref({})
+const page = reactive({ pageNum: 1, pageSize: 10 })
 
 const ret = reactive({ visible: false, reason: '', row: null })
 /* 写跟进不再采集「商机判断」：商机与否由转化动作决定，跟进只记录沟通事实。
@@ -169,6 +182,7 @@ const fol = reactive({ visible: false, row: null, followTime: '', followMode: '�
 const rst = reactive({ visible: false, row: null, reason: '', follow: {} })
 
 const emptyText = ref('暂无待接收线索')
+const now = new Date().toISOString().slice(0, 19).replace('T', ' ')
 
 function nowStr() {
   const d = new Date()
@@ -177,8 +191,9 @@ function nowStr() {
 }
 
 function load() {
-  const r = Mock.listLeads({ status: tab.value, pageNum: 1, pageSize: 100 })
+  const r = Mock.listLeads({ status: tab.value, pageNum: page.pageNum, pageSize: page.pageSize })
   rows.value = r.rows || []
+  total.value = r.total || 0
   emptyText.value = { PENDING_ACCEPT: '暂无待接收线索', FOLLOWING: '暂无跟进中的线索', ON_HOLD: '暂无暂缓的线索' }[tab.value] || '暂无数据'
   // 三个 Tab 的角标数量：各查一次，量小无性能问题
   const c = {}
@@ -328,6 +343,15 @@ onMounted(() => {
   font-size: 11px;
 }
 .danger {
+  color: #f56c6c;
+}
+.cell-sub {
+  margin-top: 2px;
+  color: var(--c-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.cell-sub.danger {
   color: #f56c6c;
 }
 .two {

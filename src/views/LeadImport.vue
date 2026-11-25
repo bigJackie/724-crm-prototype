@@ -62,7 +62,15 @@
             <el-alert v-if="checked.headerError" type="error" :closable="false" show-icon :title="checked.headerError" />
             <template v-else>
               <el-alert
-                v-if="!checked.fail.length"
+                v-if="imported"
+                type="success"
+                :closable="false"
+                show-icon
+                :title="`本批次已导入 ${checked.ok.length} 条${checked.fail.length ? `，${checked.fail.length} 行失败未写入` : ''}；失败明细保留在「有问题」页签`"
+                class="mb12"
+              />
+              <el-alert
+                v-else-if="!checked.fail.length"
                 type="success"
                 :closable="false"
                 show-icon
@@ -108,10 +116,10 @@
               </el-tabs>
 
               <div class="actions">
-                <el-button type="primary" :disabled="!checked.ok.length || !can('lead.import')" :loading="importing" @click="doImport">
+                <el-button v-if="!imported" type="primary" :disabled="!checked.ok.length || !can('lead.import')" :loading="importing" @click="doImport">
                   确认导入 {{ checked.ok.length }} 条
                 </el-button>
-                <el-button @click="reset">取消</el-button>
+                <el-button v-else type="primary" @click="reset">导入下一批</el-button>
               </div>
             </template>
           </template>
@@ -120,6 +128,7 @@
         <el-card shadow="never">
           <template #header>
             <div class="card-head">
+              <span class="card-head__title">导入记录</span>
               <div class="head-right">
 
                 <el-button
@@ -174,6 +183,7 @@ const fileName = ref('')
 const checked = ref(null)
 const resultTab = ref('ok')
 const importing = ref(false)
+const imported = ref(false)
 const records = ref([])
 
 /** 导出当前线索（导入模板格式）：拿真实数据当底稿，改几行再导回来，
@@ -259,6 +269,7 @@ async function onFileChange(uploadFile) {
   if (!file) return
   fileName.value = file.name
   checked.value = null
+  imported.value = false
   records.value = listImportRecords().rows
 
   try {
@@ -279,7 +290,7 @@ async function onFileChange(uploadFile) {
 }
 
 function doImport() {
-  if (!checked.value || !checked.value.ok.length) return
+  if (!checked.value || !checked.value.ok.length || imported.value) return
   importing.value = true
   const r = importLeads(checked.value.ok, {
     fileName: fileName.value,
@@ -291,13 +302,13 @@ function doImport() {
   if (r.code !== 200) return ElMessage.warning(r.msg)
   ElMessage.success(r.msg)
   records.value = listImportRecords().rows
-  checked.value = null
-  fileName.value = ''
+  imported.value = true
 }
 
 function reset() {
   checked.value = null
   fileName.value = ''
+  imported.value = false
 }
 
 const meRole = (Mock.crmMe().data || {}).role

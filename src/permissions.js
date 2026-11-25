@@ -212,6 +212,15 @@ export function canEditLead(role, lead, meId, staff) {
   return false
 }
 
+
+/** 销售侧补全信用代码：只允许线索当前负责人补，不开放其它字段。
+ *  与 canEditLead 分开，避免为了补一个信用代码把整张资料表开放给销售。 */
+export function canEditLeadCredit(role, lead, meId) {
+  if (!lead || !meId) return false
+  if (!['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'].includes(role)) return false
+  return Number(lead.owner_user_id) === Number(meId)
+}
+
 /** 按角色过滤模块列表，顺序不变 */
 export const filterModules = (modules, role) => modules.filter((m) => canModule(role, m.key))
 

@@ -89,12 +89,26 @@
               </template>
             </el-table-column>
           </el-table>
+          <el-pagination
+            class="pager"
+            background
+            layout="total, sizes, prev, pager, next"
+            :total="total"
+            v-model:current-page="page.pageNum"
+            v-model:page-size="page.pageSize"
+            :page-sizes="[10, 20, 50]"
+            @current-change="load"
+            @size-change="load"
+          />
         </el-card>
       </el-col>
     </el-row>
 
     <el-dialog append-to-body v-model="dlg.visible" :title="dlg.batch ? `批量分配 ${selection.length} 条` : '分配线索'" width="440px">
       <el-form label-width="90px">
+        <el-form-item v-if="!dlg.batch" label="线索">
+          <span>{{ dlg.target?.leadCode }} · {{ dlg.target?.customerName || dlg.target?.contactName || '未命名线索' }}</span>
+        </el-form-item>
         <el-form-item label="接收人" required>
           <el-select v-model="dlg.owner_user_id" style="width: 100%" placeholder="选择销售或销售助理">
             <el-option v-for="s in salesStaff" :key="s.userId" :label="`${s.name}（${roleLabel(s.role)} · ${s.region}）`" :value="s.userId" />
@@ -124,6 +138,7 @@ const enums = ref({ regions: [], industry: [], customerTypes: [], oppFlag: [], s
 const rows = ref([])
 const total = ref(0)
 const selection = ref([])
+const page = reactive({ pageNum: 1, pageSize: 10 })
 
 const filter = reactive({ province_code: '', industry: '', customer_type: '', opportunity_flag: '' })
 const dlg = reactive({ visible: false, batch: false, owner_user_id: null, remark: '', target: null })
@@ -139,7 +154,7 @@ function waitHours(row) {
 }
 
 function load() {
-  const q = { pageNum: 1, pageSize: 100, status: 'PENDING_ASSIGN' }
+  const q = { pageNum: page.pageNum, pageSize: page.pageSize, status: 'PENDING_ASSIGN' }
   Object.keys(filter).forEach((k) => {
     if (filter[k] !== '' && filter[k] !== null && filter[k] !== undefined) q[k] = filter[k]
   })
@@ -154,6 +169,7 @@ function reset() {
   filter.industry = ''
   filter.customer_type = ''
   filter.opportunity_flag = ''
+  page.pageNum = 1
   load()
 }
 

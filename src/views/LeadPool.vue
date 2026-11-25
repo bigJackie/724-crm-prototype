@@ -9,14 +9,18 @@
             <el-option v-for="d in enums.sourceL1" :key="d.value" :label="d.label" :value="d.value" />
           </el-select>
         </el-form-item>
-        <el-form-item label="二级来源">
-          <el-select v-model="query.source_l2" placeholder="全部" clearable style="width: 150px">
-            <el-option v-for="d in l2Options" :key="d.value" :label="d.label" :value="d.value" />
-          </el-select>
-        </el-form-item>
         <el-form-item label="状态">
           <el-select v-model="query.status" placeholder="全部" clearable style="width: 130px">
             <el-option v-for="s in enums.leadStatus" :key="s.value" :label="s.label" :value="s.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="关键词">
+          <el-input v-model="query.keyword" placeholder="客户/联系人/电话/信用代码" clearable style="width: 210px" @keyup.enter="reload" />
+        </el-form-item>
+        <template v-if="advanced">
+        <el-form-item label="二级来源">
+          <el-select v-model="query.source_l2" placeholder="全部" clearable style="width: 150px">
+            <el-option v-for="d in l2Options" :key="d.value" :label="d.label" :value="d.value" />
           </el-select>
         </el-form-item>
         <el-form-item label="省份">
@@ -60,15 +64,16 @@
             style="width: 230px"
           />
         </el-form-item>
-        <el-form-item label="关键词">
-          <el-input v-model="query.keyword" placeholder="客户/联系人/电话/信用代码" clearable style="width: 210px" @keyup.enter="reload" />
-        </el-form-item>
         <el-form-item>
           <el-checkbox v-model="query.firstFollowOverdue">仅看首跟超期</el-checkbox>
         </el-form-item>
+        </template>
         <el-form-item label-width="0">
           <el-button type="primary" :icon="Search" @click="reload">搜索</el-button>
           <el-button :icon="Refresh" @click="resetQuery">重置</el-button>
+          <el-button link type="primary" @click="advanced = !advanced">
+            {{ advanced ? '收起筛选' : '更多筛选' }}<span v-if="advancedCount" class="filter-count">{{ advancedCount }}</span>
+          </el-button>
         </el-form-item>
       </el-form>
     </el-card>
@@ -269,6 +274,14 @@ const optionalCols = [
 const visibleCols = ref([])
 const show = (k) => visibleCols.value.includes(k)
 const dateRange = ref([])
+const advanced = ref(false)
+const advancedCount = computed(() => {
+  let n = 0
+  ;['source_l2', 'province_code', 'city_code', 'industry', 'customer_type', 'opportunity_flag'].forEach((k) => { if (query[k]) n += 1 })
+  if (dateRange.value && dateRange.value.length === 2) n += 1
+  if (query.firstFollowOverdue) n += 1
+  return n
+})
 
 const query = reactive({
   source_l1: '', source_l2: '', status: '', province_code: '', city_code: '',
@@ -531,6 +544,18 @@ onMounted(() => {
   font-size: 12px;
   color: var(--c-primary);
   text-decoration: none;
+}
+.filter-count {
+  display: inline-block;
+  min-width: 16px;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--el-color-primary-light-9);
+  color: var(--c-primary);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
 }
 .nowrap {
   white-space: nowrap;

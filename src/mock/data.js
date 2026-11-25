@@ -17,6 +17,15 @@ const T = (d, h, m = 0) => {
   return fmt(dt)
 }
 
+/* 演示跟进时间：按「N 天前」而不是当月第几天，避免跨月后看起来像 30 天没更新，
+   打开列表就被 autoSettle 自动暂缓。 */
+const R = (daysAgo, h, m = 0) => {
+  const dt = new Date()
+  dt.setDate(dt.getDate() - Number(daysAgo || 0))
+  const p2 = (n) => String(n).padStart(2, '0')
+  return `${dt.getFullYear()}-${p2(dt.getMonth() + 1)}-${p2(dt.getDate())} ${p2(h)}:${p2(m)}:00`
+}
+
 /** 线索骨架：把「43 列里必须存在的空值」一次性铺好，各条只覆盖有值的字段 */
 const base = {
   customerName: '',
@@ -203,7 +212,7 @@ export const leads = [
     accept_time: T(15, 15),
     first_follow_deadline: T(16, 14),
     first_follow_time: T(15, 16, 20),
-    lastFollowTime: T(24, 11),
+    lastFollowTime: R(1, 11),
     nextFollowTime: T(30, 10),
     opportunity_flag: 1,
     customer_type: 'NEW_BUYER',
@@ -236,7 +245,7 @@ export const leads = [
     accept_time: T(17, 17),
     first_follow_deadline: T(18, 16),
     first_follow_time: T(18, 10),
-    lastFollowTime: T(23, 15),
+    lastFollowTime: R(2, 15),
     nextFollowTime: T(28, 10),
     opportunity_flag: 2,
     customer_type: 'CHANNEL',
@@ -269,7 +278,7 @@ export const leads = [
     accept_time: T(12, 14),
     first_follow_deadline: T(13, 13),
     first_follow_time: T(12, 15, 30),
-    lastFollowTime: T(20, 16),
+    lastFollowTime: R(5, 16),
     nextFollowTime: T(26, 10),
     opportunity_flag: 1,
     customer_type: 'END_USER',
@@ -503,7 +512,7 @@ export const leads = [
     accept_time: T(23, 15),
     first_follow_deadline: T(24, 14),
     first_follow_time: T(23, 16),
-    lastFollowTime: T(27, 10),
+    lastFollowTime: R(3, 10),
     opportunity_flag: 2,
     customer_type: 'EXISTING',
     intent_level: 2,

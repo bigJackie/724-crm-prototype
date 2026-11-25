@@ -7,7 +7,7 @@
       <span class="credit-tip__text">请补全统一社会信用代码</span>
       <!-- 没编辑权的人点开弹窗也只会在保存时被后端拒（403），所以这里不给按钮，
            直接说明该找谁 —— 少一次「点了没反应/白填一遍」 -->
-      <el-button v-if="canEditLeadRow" size="small" type="warning" plain @click="goCreditCode">去补全</el-button>
+      <el-button v-if="canEditLeadRow || canEditCreditRow" size="small" type="warning" plain @click="canEditLeadRow ? goCreditCode() : openCreditCode()">去补全</el-button>
       <span v-else class="credit-tip__who">请联系录入人补全</span>
     </div>
 
@@ -38,6 +38,7 @@
           type="primary"
           @click="runAction(primaryAction)"
         >{{ actionLabel[primaryAction] || primaryAction }}</el-button>
+        <el-button v-if="quickConvert" size="small" @click="runAction('CONVERT_OPP')">转商机</el-button>
         <el-button v-if="canEditLeadRow" size="small" :type="primaryAction === 'EDIT' ? 'primary' : 'default'" @click="openEdit">
           编辑资料
         </el-button>
@@ -240,6 +241,18 @@
     <!-- ============ 编辑资料 ============ -->
     <!-- 缺项线索在别处补不了（登记页只能新增），所以档案页必须是补全的入口。
          保存后若必填项已齐，mock 层会自动提交并进入待分配。 -->
+    <el-dialog v-model="creditDlg.visible" title="补全统一社会信用代码" width="440px" append-to-body>
+      <el-form label-width="120px" @submit.prevent>
+        <el-form-item label="统一社会信用代码" required>
+          <el-input v-model="creditDlg.value" placeholder="18 位统一社会信用代码" @keyup.enter="saveCreditCode" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="creditDlg.visible = false">取消</el-button>
+        <el-button type="primary" :loading="creditDlg.loading" @click="saveCreditCode">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="edit.visible" title="编辑资料" width="720px" append-to-body @opened="onEditOpened">
       <!-- 标签宽 132：最长的是「统一社会信用代码」，110 会把它折成两行 -->
       <el-form label-width="132px">
@@ -375,6 +388,7 @@
 
     <!-- ============ 通用弹窗 ============ -->
     <el-dialog v-model="dlg.visible" :title="dlg.title" width="520px" append-to-body>
+      <div class="dlg-target">{{ lead.leadCode }} · {{ lead.customerName || lead.contactName || '未命名线索' }}</div>
       <el-form label-width="100px">
         <!-- 分配 -->
         <template v-if="dlg.kind === 'ASSIGN'">
@@ -555,7 +569,7 @@
     </el-dialog>
   </div>
 
-  <el-empty v-else description="线索不存在或已删除" />
+  <el-empty v-else :description="loadError || '线索不存在或已删除'" />
 </template>
 
 <script setup>
@@ -564,7 +578,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Back } from '@element-plus/icons-vue'
 import Mock from '@/mock'
-import { canCap, canEditLead } from '@/permissions'
+import { canCap, canEditLead, canEditLeadCredit } from '@/permissions'
 import SourceCascader from './components/SourceCascader.vue'
 import LeadNameCell from './components/LeadNameCell.vue'
 import { VALID_OPPORTUNITY_RESULTS } from '@/mock/constants.js'
@@ -581,6 +595,7 @@ const statusLogs = ref([])
 const opportunity = ref(null)
 const client = ref(null)
 const me = ref({})
+const loadError = ref('')
 
 const salesStaff = computed(() => (enums.value.staff || []).filter((s) => ['SALES', 'SALES_DIRECTOR', 'ASSISTANT'].includes(s.role)))
 const bizStaff = computed(() => (enums.value.staff || []).filter((s) => s.role === 'BIZ_MANAGER' || s.role === 'SALES_DIRECTOR'))
@@ -603,12 +618,14 @@ const act = computed(() => {
 const actionLabel = computed(() => enums.value.actionLabel || {})
 const isMarketRole = computed(() => String(me.value.role || '').indexOf('MARKET_') === 0)
 const canEditLeadRow = computed(() => canEditLead(me.value.role, lead.value, me.value.userId, enums.value.staff))
+const canEditCreditRow = computed(() => canEditLeadCredit(me.value.role, lead.value, me.value.userId))
 const activityList = ref([])
 /* 商机阶段缺信用代码：后端在 decorateLead 里算好（flag=1 且无信用代码），
    前端只负责提示与必填标记，不自己判「算不算商机阶段」 */
 const needCreditCode = computed(() => !!(lead.value && lead.value.needCreditCode === true))
 const creditInputRef = ref(null)
 const focusCredit = ref(false)
+const creditDlg = reactive({ visible: false, value: '', loading: false })
 
 /** 市场身份只看最新一条；其他角色看全部 */
 const shownFollows = computed(() => (isMarketRole.value ? follows.value.slice(0, 1) : follows.value))
@@ -671,6 +688,9 @@ const primaryAction = computed(() => {
   if (st === 'INCOMPLETE' && canEditLeadRow.value) return 'EDIT'
   const prefer = PRIMARY_BY_STATUS[st]
   if (prefer && act.value[prefer]) return prefer
+  /* 待分配没有分配权时，不要把「合并」这类低频/破坏性动作顶成主按钮；
+     让 合并/关闭 留在「更多操作」，编辑资料仍单独显示。 */
+  if (st === 'PENDING_ASSIGN' && !act.value.ASSIGN) return ''
   for (let i = 0; i < ACTION_GROUPS.length; i += 1) {
     const hit = ACTION_GROUPS[i].items.find((a) => act.value[a])
     if (hit) return hit
@@ -678,12 +698,17 @@ const primaryAction = computed(() => {
   return ''
 })
 
+/** 可转商机时，把关键里程碑从「更多」里提出来；仍留在面板会造成重复入口 */
+const quickConvert = computed(() => !!act.value.CONVERT_OPP && primaryAction.value !== 'CONVERT_OPP')
+
 /** 面板里只放「可执行且不是主操作」的动作，空分组整组不显示 */
 const moreGroups = computed(() => {
   const p = primaryAction.value
-  return ACTION_GROUPS.map((g) => ({ key: g.key, label: g.label, items: g.items.filter((a) => act.value[a] && a !== p) })).filter(
-    (g) => g.items.length
-  )
+  return ACTION_GROUPS.map((g) => ({
+    key: g.key,
+    label: g.label,
+    items: g.items.filter((a) => act.value[a] && a !== p && !(a === 'CONVERT_OPP' && quickConvert.value)),
+  })).filter((g) => g.items.length)
 })
 
 /* 分组 → 级联 options：分组节点只负责展开，cascader 默认只能选到叶子 */
@@ -863,6 +888,25 @@ function goCreditCode() {
   openEdit()
 }
 
+function openCreditCode() {
+  if (!canEditCreditRow.value) return ElMessage.warning('无权补全该线索的信用代码')
+  creditDlg.value = lead.value.credit_code || ''
+  creditDlg.loading = false
+  creditDlg.visible = true
+}
+
+function saveCreditCode() {
+  const value = String(creditDlg.value || '').trim()
+  if (!value) return ElMessage.warning('请填写统一社会信用代码')
+  creditDlg.loading = true
+  const r = Mock.saveLead({ leadId: leadId.value, credit_code: value, from_status: lead.value.status })
+  creditDlg.loading = false
+  if (r.code !== 200) return ElMessage.warning(r.msg)
+  creditDlg.visible = false
+  ElMessage.success('信用代码已补全')
+  reload()
+}
+
 function onEditOpened() {
   if (!focusCredit.value) return
   focusCredit.value = false
@@ -1008,9 +1052,11 @@ function submitDlg() {
 function reload() {
   const r = Mock.getLead(leadId.value)
   if (r.code !== 200) {
+    loadError.value = r.msg || '线索不存在或已删除'
     lead.value = null
     return
   }
+  loadError.value = ''
   lead.value = r.data.lead
   follows.value = r.data.follows
   assignLogs.value = r.data.assignLogs
@@ -1216,6 +1262,14 @@ onMounted(() => {
 }
 .mt8 {
   margin-top: 8px;
+}
+.dlg-target {
+  margin: -4px 0 14px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-regular);
+  font-size: 13px;
 }
 .overdue {
   color: #f56c6c;

@@ -70,7 +70,7 @@ import {
   CUSTOMER_LEVEL,
 } from './mes-customer.js'
 import { pushMsg, MSG_TYPE, marketAdmins } from './messages.js'
-import { canEditDict, canEditLead, canCap } from '../permissions.js'
+import { canEditDict, canEditLead, canEditLeadCredit, canCap } from '../permissions.js'
 
 /* 客户档案的两个枚举由 mes-customer.js 定义、这里转出手，页面从 Mock 上取选项，
  * 不在页面里再写一份字面量（否则加一个等级要改三处）。 */
@@ -797,12 +797,19 @@ export function saveLead(d) {
   if (data.leadId) {
     const l = findLeadAlive(data.leadId)
     if (!l) return { code: 500, msg: '线索不存在' }
-    /* 字段编辑按数据范围判定，不能只靠界面把按钮藏起来 */
-    if (!canEditLead(me.role, l, me.userId, STAFF)) {
+    /* 字段编辑按数据范围判定，不能只靠界面把按钮藏起来。
+       销售侧只额外开放一个字段：本人名下线索的统一社会信用代码。 */
+    const canEditAll = canEditLead(me.role, l, me.userId, STAFF)
+    const canEditCreditOnly = canEditLeadCredit(me.role, l, me.userId)
+    if (!canEditAll && !canEditCreditOnly) {
       return { code: 403, msg: '无权修改该线索：仅录入人、本部门负责人、系统管理员，或被指派的补全责任人可编辑' }
     }
+    if (!canEditAll) {
+      const extra = Object.keys(data).filter((k) => !['leadId', 'credit_code', 'from_status'].includes(k) && data[k] !== undefined)
+      if (extra.length) return { code: 403, msg: '销售只能补全统一社会信用代码，其余资料请联系录入人修改' }
+    }
     if (l.status === 'COMPLETED') {
-      const keys = Object.keys(data).filter((k) => ['leadId', 'remark', 'nextFollowTime', 'from_status'].indexOf(k) < 0)
+      const keys = Object.keys(data).filter((k) => ['leadId', 'remark', 'nextFollowTime', 'credit_code', 'from_status'].indexOf(k) < 0)
       if (keys.length) return { code: 500, msg: '「已完成」线索仅可修改备注与下次跟进时间（其余字段已锁定）' }
     }
     if (l.status === 'INVALID_CLOSED') return { code: 500, msg: '已关闭线索不可直接修改，请先重开' }

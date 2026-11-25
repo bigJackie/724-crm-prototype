@@ -8,6 +8,17 @@
         </div>
       </template>
 
+      <div class="toolbar">
+        <el-input v-model="q.keyword" class="toolbar__search" placeholder="搜索活动名称" clearable @keyup.enter="reload" @clear="reload" />
+        <el-select v-model="q.status" clearable placeholder="全部状态" style="width: 130px" @change="reload">
+          <el-option label="计划中" value="PLANNED" />
+          <el-option label="进行中" value="ONGOING" />
+          <el-option label="已结束" value="FINISHED" />
+        </el-select>
+        <el-button type="primary" :icon="Search" @click="reload">搜索</el-button>
+        <el-button :icon="Refresh" @click="resetQuery">重置</el-button>
+      </div>
+
       <el-table highlight-current-row :data="rows" size="small" border v-loading="loading">
         <el-table-column prop="activity_name" label="活动名称" min-width="220" show-overflow-tooltip />
         <el-table-column label="归属二级来源" width="140">
@@ -37,6 +48,18 @@
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination
+        v-if="rows.length"
+        class="pager"
+        background
+        layout="total, sizes, prev, pager, next"
+        :total="total"
+        v-model:current-page="page.pageNum"
+        v-model:page-size="page.pageSize"
+        :page-sizes="[10, 20, 50]"
+        @current-change="load"
+        @size-change="load"
+      />
     </el-card>
 
     <el-dialog append-to-body v-model="dlg.visible" :title="form.activity_id ? '编辑活动' : '新增活动'" width="520px">
@@ -81,13 +104,16 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus } from '@element-plus/icons-vue'
+import { Plus, Search, Refresh } from '@element-plus/icons-vue'
 import Mock from '@/mock'
 import { canCap } from '@/permissions'
 
 const enums = ref({ sourceL1: [], sourceL2: [] })
 const rows = ref([])
+const total = ref(0)
 const loading = ref(false)
+const q = reactive({ keyword: '', status: '' })
+const page = reactive({ pageNum: 1, pageSize: 10 })
 const dlg = reactive({ visible: false })
 
 const form = reactive({
@@ -108,8 +134,22 @@ const statusType = (s) => ({ PLANNED: 'info', ONGOING: 'primary', FINISHED: 'suc
 
 function load() {
   loading.value = true
-  rows.value = Mock.listActivities({ pageSize: 100 }).rows || []
+  const r = Mock.listActivities({ ...q, pageNum: page.pageNum, pageSize: page.pageSize })
+  rows.value = r.rows || []
+  total.value = r.total || 0
   loading.value = false
+}
+
+function reload() {
+  page.pageNum = 1
+  load()
+}
+
+function resetQuery() {
+  q.keyword = ''
+  q.status = ''
+  page.pageNum = 1
+  load()
 }
 
 function openCreate() {
@@ -170,5 +210,14 @@ onMounted(() => {
 .ok {
   color: #67c23a;
   font-weight: 600;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.toolbar__search {
+  width: 240px;
 }
 </style>
