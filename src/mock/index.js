@@ -30,8 +30,9 @@ import * as io from './io.js'
 import * as msgApi from './messages.js'
 /* 报价单：数据层 + 取价引擎（引擎在 src/lib/quote/，见该文件头部的搬入说明） */
 import * as quoteApi from './quote.js'
+import { repairQuoteCosts } from './quote-cost.js'
 import * as mesWorkOrderApi from './mes-work-order.js'
-import { roleName, STAFF, SCOPE_TEXT, ROLE_LABEL } from './constants.js'
+import { roleName, STAFF, SCOPE_TEXT, ROLE_LABEL, QUOTE_REVIEWER_ROLE, DEMO_QUOTE_REVIEWER } from './constants.js'
 import { actionsOf, canDo } from './engine.js'
 import { initializeRemote, resolveRemoteConflict, syncRemote, refreshRemote } from './remote.js'
 
@@ -64,6 +65,7 @@ const store = createStore('crm', {
   QUOTE_SERVICE_CONTENT,
   QUOTE_INSPECTION_STANDARD,
   QUOTE_POLICY,
+  repairQuoteCosts,
   QUOTE_OPERATION_LOGS,
   QUOTE_COMPANIES,
   STAFF,
@@ -73,10 +75,17 @@ const remoteCollections = {
   leads, followLogs, assignLogs, statusLogs, opportunities, activities, dicts, clients,
   fieldLogs, importRecords, messages, mesCustomers, customerOwnerMap, quotes,
   QUOTE_MODELS, QUOTE_AGE_BANDS, QUOTE_SERVICE_LEVELS, QUOTE_RATE_MATRIX, QUOTE_PRICE_LIST,
-  QUOTE_REPAIR_CODES, QUOTE_SERVICE_CONTENT, QUOTE_INSPECTION_STANDARD, QUOTE_POLICY, QUOTE_OPERATION_LOGS, QUOTE_COMPANIES, STAFF,
+  QUOTE_REPAIR_CODES, QUOTE_SERVICE_CONTENT, QUOTE_INSPECTION_STANDARD, QUOTE_POLICY, repairQuoteCosts, QUOTE_OPERATION_LOGS, QUOTE_COMPANIES, STAFF,
 }
 const initialSeed = JSON.parse(JSON.stringify(remoteCollections))
-export const initializeOnlineStore = () => initializeRemote(remoteCollections)
+export async function initializeOnlineStore() {
+  const result = await initializeRemote(remoteCollections)
+  if (ensureQuoteReviewer()) {
+    store.save()
+    await syncRemote(remoteCollections, ['STAFF'])
+  }
+  return result
+}
 export async function resolveOnlineConflict(strategy) {
   const resolved = await resolveRemoteConflict(strategy)
   if (resolved) {
@@ -91,6 +100,16 @@ export async function resetOnlineStore() {
 }
 
 const restored = store.load()
+
+function ensureQuoteReviewer() {
+  if (STAFF.some(person => person.role === QUOTE_REVIEWER_ROLE || person.quoteApproverSeed)) return false
+  const preferredId = DEMO_QUOTE_REVIEWER.userId
+  const userId = STAFF.some(person => Number(person.userId) === preferredId)
+    ? Math.max(...STAFF.map(person => Number(person.userId) || 0)) + 1 : preferredId
+  STAFF.push({ ...DEMO_QUOTE_REVIEWER, userId })
+  return true
+}
+if (restored && ensureQuoteReviewer()) store.save()
 
 /* ---------- 写方法前缀 ----------
  * ★ update / invalidat 是客户档案带进来的：updateCustomer、invalidateCustomer。
@@ -145,6 +164,7 @@ const Mock = {
     store.reload()
     await refreshRemote(remoteCollections, () => store.reload(), () => store.save())
   },
+  reloadApprovalInbox(key) { return key === store.key && store.reload() },
   getRev,
   usage,
   storageVersion: STORAGE_VERSION,

@@ -21,7 +21,7 @@ export const MODULES = [
     /* 工作台用「上午好，某某」做页头，比模块标题更有温度；
        由页面自己渲染，ModuleShell 不再叠加一层标题 */
     ownHead: true,
-    tabs: [{ key: 'home', label: '工作台', view: 'Workbench' }],
+    tabs: [{ key: 'home', label: '工作台', view: 'Workbench' }, { key:'approvals', label:'审批进度', view:'ApprovalProgress' }],
   },
   {
     key: 'lead',

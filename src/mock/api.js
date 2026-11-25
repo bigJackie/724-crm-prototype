@@ -27,7 +27,7 @@ import {
   INTENT_LEVEL,
   URGENCY,
   REGIONS,
-  STAFF, demoStaff, ARCHIVED_DEMO_USER_IDS,
+  STAFF, demoStaff, ARCHIVED_DEMO_USER_IDS, QUOTE_REVIEWER_ROLE,
   ROLE_LABEL,
   SCOPE_TEXT,
   ACTION_LABEL,
@@ -473,6 +473,7 @@ export function saveStaff(d) {
   if (!isSuperAdmin(me)) {
     if (dept !== String(me.dept || '')) return { code: 403, msg: '只能维护本部门（' + me.dept + '）的账号' }
     if (String(data.role) === 'SUPER_ADMIN') return { code: 403, msg: '只有系统管理员可以授予超级管理员' }
+    if (data.role === QUOTE_REVIEWER_ROLE) return { code:403, msg:'只有系统管理员可以授予经管角色' }
   }
 
   const id = Number(data.userId)
@@ -482,6 +483,7 @@ export function saveStaff(d) {
     /* 二级管理员不能动超管，也不能跨部门改人 */
     if (!isSuperAdmin(me)) {
       if (s.role === 'SUPER_ADMIN') return { code: 403, msg: '不能修改超级管理员账号' }
+      if (s.role === QUOTE_REVIEWER_ROLE) return { code:403, msg:'只有系统管理员可以修改经管账号' }
       if (!inMyDept(me, s)) return { code: 403, msg: '只能维护本部门的账号' }
     }
     /* 不能改自己的角色：一旦把自己降级，可能就没有管理员能改回来 */
@@ -517,7 +519,7 @@ export function listManageableStaff() {
   const superAdmin = isSuperAdmin(me)
   const rows = listStaff().filter((s) => (superAdmin ? true : String(s.dept || '') === String(me.dept || '')))
   const roleOptions = Object.keys(ROLE_LABEL)
-    .filter((r) => (superAdmin ? true : r !== 'SUPER_ADMIN'))
+    .filter((r) => superAdmin || !['SUPER_ADMIN', QUOTE_REVIEWER_ROLE].includes(r))
     .map((r) => ({ value: r, label: ROLE_LABEL[r] }))
   return {
     code: 200,
@@ -535,6 +537,7 @@ export function setStaffActive(userId, active) {
   if (!s) return { code: 500, msg: '账号不存在' }
   if (!isSuperAdmin(me)) {
     if (s.role === 'SUPER_ADMIN') return { code: 403, msg: '不能停用超级管理员账号' }
+    if (s.role === QUOTE_REVIEWER_ROLE) return { code:403, msg:'只有系统管理员可以启停经管账号' }
     if (!inMyDept(me, s)) return { code: 403, msg: '只能维护本部门的账号' }
   }
   const next = active ? 1 : 0

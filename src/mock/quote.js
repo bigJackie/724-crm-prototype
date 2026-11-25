@@ -1,3 +1,5 @@
+import { MSG_TYPE, pushMsg } from './messages.js'
+import { repairQuoteCost, repairQuoteCosts, quoteMargin } from './quote-cost.js'
 import { defaultQuoteServiceYears, quoteOpportunityBasis, quantityDifferences, quoteLineReady, syncQuoteQuantities } from '../lib/quote/opportunity-basis.js'
 import { isQuoteAssignee } from './opportunity-pipeline.js'
 import { projectStage } from '../lib/opportunity/pipeline.js'
@@ -22,7 +24,7 @@ import { now, clone, paginate, pick, operatorNow, staffOf } from './engine.js'
 import {appendRepairFaultDefaults,rollbackCancelledRepairCatalog} from './repair-fault-defaults.js'
 import {normalizeRepairFault} from '../lib/quote/repair-catalog.js'
 import {quoteVersionChanges,groupQuoteVersionChanges} from '../lib/quote/quote-diff.js'
-import { ROLE_LABEL, STAFF, demoStaff } from './constants.js'
+import { ROLE_LABEL, STAFF, demoStaff, QUOTE_REVIEWER_ROLE } from './constants.js'
 import { canCap } from '../permissions.js'
 import { getMesCustomer } from './mes-customer.js'
 import { getMesWorkOrder, sameWorkOrderCustomer } from './mes-work-order.js'
@@ -203,7 +205,8 @@ function priceOneLine(raw, lineNo, quoteType, asof, defaultTaxRateBp=QUOTE_DEFAU
   }
 
   /* 系数：不传/空 → 默认 100（原型 default_coef）；脏值直接拒，不静默改成 100。
-     范围沿用旧报价原型 10–200：低于 50% 需外部特批，高于 100% 表示上浮。
+     范围沿用旧报价原型 10–200：折扣率进入审批流，低于 100% 须填写议价理由；高于 100% 表示上浮。
+     （旧版「低于 50% 须外部特批」已由经管审批与按毛利加签取代，不再单独拦截。）
      这两条业务规则在旧原型中可见，报价配置页负责维护默认折扣和上浮快捷档。 */
   const rawCoef = lineCoefficient(raw)
   if (!Number.isFinite(rawCoef) || rawCoef < COEF_MIN || rawCoef > COEF_MAX) {
@@ -393,6 +396,10 @@ function quoteInScope(q, me) {
   if (!q) return false
   if (!me) return false
   const uid = Number(me.userId)
+  if (me.role === QUOTE_REVIEWER_ROLE) {
+    if (assignedReviewer(q, me)) return true
+    if ((q.approval?.events || []).some(event => Number(event.byId) === uid)) return true
+  }
   const opportunity = linkedQuoteOpportunity(q)
   if (opportunity?.service_company_id) return opportunityInScope(opportunity, me)
   if(['SALES','SALES_DIRECTOR'].includes(me.role)&&Number(quoteSalesOwner(q).id)===uid)return true
@@ -446,8 +453,242 @@ function quoteSalesOwner(q){
   if(opp)return {id:opp.owner_user_id||null,name:staffOf(opp.owner_user_id)?.name||opp.ownerName||'未分配'}
   return {id:q.salesOwnerId||null,name:q.salesOwnerId?(q.salesOwnerName||staffOf(q.salesOwnerId)?.name||'-'):'-'}
 }
+const approvalMarginMinBp = () => QUOTE_POLICY.approval_margin_min_bp ?? 3000
+const initialQuoteApprover = () => demoStaff().find(person => person.role === QUOTE_REVIEWER_ROLE && person.active !== 0)
+
+export function getQuoteApprovalRecipient() {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.issue')) return denyCap(me, 'quote.issue', '提交报价审批')
+  const reviewer = initialQuoteApprover()
+  return reviewer ? { code:200, data:{ name:reviewer.name, roleLabel:ROLE_LABEL[reviewer.role] } } : invalid('暂无启用的经管审批人，请联系系统管理员配置')
+}
+function escalationCandidates(q, me) {
+  return demoStaff().filter(person => person.active !== 0 && ['SUPER_ADMIN','SALES_DIRECTOR'].includes(person.role)
+    && Number(person.userId) !== Number(me.userId) && Number(person.userId) !== Number(q.approval?.submittedBy))
+}
+export function listQuoteEscalationCandidates(ref) {
+  const me = operatorNow(), q = findQuote(ref)
+  if (!q || !assignedReviewer(q, me)) return denyOutOfScope()
+  if (!approvalView(q, me, false)?.canEscalate) return invalid('当前报价不能提交加签')
+  return {code:200, rows:escalationCandidates(q, me).map(person => ({userId:person.userId,name:person.name,roleLabel:ROLE_LABEL[person.role]}))}
+}
+const approvalPending = q => ['REVIEW', 'ESCALATED'].includes(q?.approval?.status)
+const approvalRequired = q => Boolean(q.opportunityBasis || linkedQuoteOpportunity(q)?.service_company_id || q.approval)
+
+function approvalCostChanged(q) {
+  return q.approval?.margin?.items.some(item => {
+    const cost = repairQuoteCost(item.repairCode)
+    return !cost || cost.version !== item.costVersion || cost.unitCostFen !== item.unitCostFen
+  }) || false
+}
+
+function assignedReviewer(q, me) {
+  if (!approvalPending(q) || q.approval.assigneeId !== me.userId) return false
+  if (q.approval.status === 'REVIEW' && q.approval.firstReviewerRole) return me.role === q.approval.firstReviewerRole
+  const legacyBusinessReview = q.approval.status === 'REVIEW' && !q.approval.firstReviewerRole && me.role === 'BIZ_MANAGER'
+  return legacyBusinessReview || canCap(me.role, 'quote.approval.review')
+}
+
+function approvalView(q, me, historical) {
+  const record = q.approval
+  if (!record && (!approvalRequired(q) || q.status !== 'DRAFT')) return null
+  const changedCost = approvalCostChanged(q)
+  const stale = q.status === 'DRAFT' && record?.status === 'APPROVED' && changedCost
+  const maySubmit = !historical && q.status === 'DRAFT' && quoteInScope(q, me) && canCap(me.role, 'quote.issue')
+  const mayReview = !historical && q.status === 'DRAFT' && assignedReviewer(q, me)
+  const firstReviewer = record ? staffOf(record.firstReviewerId ?? (record.submittedBy === 1007 ? 1009 : 1007)) : initialQuoteApprover()
+  return {
+    status: stale ? 'STALE' : record?.status || 'UNSUBMITTED',
+    assigneeName: staffOf(record?.assigneeId)?.name || '',
+    firstReviewerName: firstReviewer?.name || '',
+    firstReviewerRole: ROLE_LABEL[record?.firstReviewerRole || firstReviewer?.role] || '',
+    needsEscalation: Boolean(record?.needsEscalation),
+    marginMinBp: record?.marginMinBp ?? 3000,
+    events: clone(record?.events || []),
+    canSubmit: maySubmit && (!record || ['RETURNED', 'WITHDRAWN', 'STALE'].includes(record.status) || stale),
+    canWithdraw: maySubmit && approvalPending(q) && record.submittedBy === me.userId,
+    costChanged: approvalPending(q) && changedCost,
+    canApprove: mayReview && !changedCost && (record.status === 'ESCALATED' || !record.needsEscalation),
+    canEscalate: mayReview && !changedCost && record.status === 'REVIEW',
+    canReturn: mayReview,
+    canIssue: !stale && record?.status === 'APPROVED',
+  }
+}
+
+export function listQuoteApprovals({ scope = 'pending' } = {}) {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看审批进度')
+  if (scope === 'all' && !canCap(me.role, 'quote.approval.all')) return denyCap(me, 'quote.approval.all', '查看全部审批')
+  const rows = aliveQuotes().flatMap(root => {
+    return [root, ...(root.revisionHistory || [])].flatMap(q => {
+      const record = q.approval
+      if (!record) return []
+      const historical = q !== root
+      const inScope = quoteInScope(q, me)
+      const pending = !historical && assignedReviewer(q, me)
+      const submitted = record.submittedBy === me.userId || (record.attempts || []).some(attempt => attempt.submittedBy === me.userId)
+      const handled = record.events?.some(event => ['APPROVED','RETURNED','ESCALATED'].includes(event.status)
+        && (event.byId === me.userId || (event.byId == null && event.by === me.name && STAFF.filter(person=>person.name===me.name).length===1)))
+      if (!(scope === 'pending' && pending || scope === 'submitted' && submitted || scope === 'handled' && handled
+        || scope === 'all' && inScope)) return []
+      const view = approvalView(q, me, historical)
+      const revisionNo = Number(q.revisionNo || 1)
+      return [{
+        revisionRef: `${q.quoteNo}~v${revisionNo}`, quoteStatus:q.status,
+        approvalStatus:view.status, assigneeName:approvalPending(q) && !historical ? view.assigneeName : '',
+        customerName:record.snapshot?.customerName || q.customerName, projectName:record.snapshot?.projectName || q.projectName,
+        updatedAt:view.events.at(-1)?.at || record.submittedAt, updatedAtMs:view.events.at(-1)?.atMs, events:view.events, canOpen:inScope || pending,
+      }]
+    })
+  }).sort((a,b)=>String(b.updatedAt).localeCompare(String(a.updatedAt)))
+  return { code:200, rows, total:rows.length }
+}
+
+export function listRepairQuoteCosts() {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.repair.view')) return denyCap(me, 'quote.repair.view', '维修报价成本')
+  const codes = [...new Set(QUOTE_REPAIR_CODES.filter(row => row.status !== 'DELETED').map(row => row.repair_code))]
+  return { code: 200, rows: codes.sort().map(code => ({ repairCode: code, ...repairQuoteCost(code) })) }
+}
+
+export function saveRepairQuoteCost({ repairCode, unitCostFen, version } = {}) {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.config')) return denyCap(me, 'quote.config', '维护维修报价成本')
+  const versions = QUOTE_REPAIR_CODES.filter(row => row.status !== 'DELETED' && row.repair_code === repairCode)
+  if (!versions.length) return invalid('请选择有效的维修报价代码')
+  if (versions.some(row => row.status === 'ENABLED')) return invalid('启用中的维修报价代码不可修改，请先停用')
+  const cost = validateRepairUnitCost(repairCode, unitCostFen, version)
+  if (cost.error) return cost.error
+  storeRepairUnitCost(me, repairCode, unitCostFen, cost.previous)
+  return { code:200, msg:'已保存未税单位成本' }
+}
+
+function validateRepairUnitCost(repairCode, unitCostFen, version) {
+  if (!Number.isSafeInteger(unitCostFen) || unitCostFen < 0 || unitCostFen > 99999999999) return {error:invalid('请输入有效的未税单位成本')}
+  const previous = repairQuoteCost(repairCode)
+  if ((previous?.version ?? null) !== version) return {error:fail(new AppError('Q-2002', '单位成本已变化，请刷新后重试'))}
+  return {previous}
+}
+
+function storeRepairUnitCost(me, repairCode, unitCostFen, previous) {
+  if (previous?.unitCostFen !== unitCostFen) {
+    repairQuoteCosts[repairCode] = {unitCostFen, version:(previous?.version || 0)+1, updatedAt:now(), updatedBy:me.userId}
+  }
+}
+
+function writeApprovalEvent(q, approval, status, me, reason = '') {
+  const event = { id: nextId(), status, by: me.name, byId:me.userId, at: now(), atMs:Date.now(), reason }
+  q.approval = { ...approval, status, events: [...(approval.events || []), event] }
+  q.rowVersion = Number(q.rowVersion || 1) + 1
+  q.updateTime = event.at
+  q.updateBy = me.userId
+  q.updateByName = me.name
+  const pending = status === 'REVIEW' || status === 'ESCALATED'
+  const recipient = pending || status === 'WITHDRAWN' ? approval.assigneeId : approval.submittedBy
+  if (recipient && recipient !== me.userId) {
+    const revisionRef = `${q.quoteNo}~v${approval.revisionNo}`
+    const title = {REVIEW:'报价待审批',ESCALATED:'报价待加签',APPROVED:'报价审批已通过',RETURNED:'报价已退回修改',WITHDRAWN:'报价审批已撤回'}[status]
+    pushMsg(recipient, MSG_TYPE.QUOTE_APPROVAL, {title, content:`${revisionRef}${reason ? ' · '+reason : ''}`,
+      quoteRef:revisionRef, dedupKey:`${revisionRef}:${q.rowVersion}`})
+  }
+  return { code: 200, data: quoteView(q) }
+}
+
+function approvalSnapshot(q) {
+  const fields = [
+    'opportunityId', 'quoteType', 'companyId', 'customerName', 'projectName', 'contactName', 'contactPhone',
+    'validFrom', 'validTo', 'remark', 'workOrderNo', 'taxRateBp', 'amountInclTaxFen', 'amountExclTaxFen', 'taxFen',
+  ]
+  return clone({
+    ...Object.fromEntries(fields.map(field => [field, q[field]])),
+    lines: q.lines.map(({ pricedAt, ...line }) => line),
+  })
+}
+
+export function submitQuoteApproval(ref, { rowVersion } = {}) {
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.issue')) return denyCap(me, 'quote.issue', '提交报价审批')
+  const q = findQuote(ref)
+  if (!q) return missingQuote(ref)
+  if (!quoteInScope(q, me)) return denyOutOfScope()
+  if (!approvalView(q, me, false)?.canSubmit) return invalid('当前报价不可提交审批')
+  if (q.rowVersion !== rowVersion) return fail(new AppError('Q-2002', '报价已变化，请刷新后重试'))
+  const validation = validateQuoteForIssue(ref)
+  if (validation.code !== 200) return validation
+  const margin = quoteMargin(q.quoteType, q.lines)
+  if (margin?.costOverflow) return invalid('维修报价总成本超出可计算范围，请核对单位成本和数量')
+  if (margin?.missingLines.length) return issueProblemsResult(margin.missingLines.map(lineNo => ({
+    lineNo, field: 'repairCode', msg: '缺少维修单位成本，请联系销售负责人或系统管理员配置',
+  })))
+  const reviewer = initialQuoteApprover()
+  if (!reviewer) return invalid('暂无启用的经管审批人，请联系系统管理员配置')
+  const previous = q.approval
+  const attempts = previous ? [
+    ...previous.attempts,
+    { ...previous, attempts: undefined, events: undefined },
+  ] : []
+  return writeApprovalEvent(q, {
+    events: previous?.events,
+    attempts,
+    snapshot: approvalSnapshot(q),
+    documents: quoteDocumentSnapshots(q),
+    submittedAt: now(),
+    margin,
+    revisionNo: Number(q.revisionNo || 1),
+    submittedBy: me.userId,
+    assigneeId: reviewer.userId,
+    firstReviewerId: reviewer.userId,
+    firstReviewerRole: reviewer.role,
+    marginMinBp: approvalMarginMinBp(),
+    needsEscalation: margin !== null && margin.grossMargin < approvalMarginMinBp() / 10000,
+  }, 'REVIEW', me)
+}
+
+export function updateQuoteApproval(ref, { rowVersion, action, reason, assigneeId } = {}) {
+  const me = operatorNow()
+  const capability = action === 'withdraw' ? 'quote.issue' : 'quote.approval.review'
+  const q = findQuote(ref)
+  if (!canCap(me.role, capability) && !(action !== 'withdraw' && assignedReviewer(q, me))) return denyCap(me, capability, '处理报价审批')
+  if (!q) return missingQuote(ref)
+  if (!quoteInScope(q, me) && !assignedReviewer(q, me)) return denyOutOfScope()
+  if (q.rowVersion !== rowVersion) return fail(new AppError('Q-2002', '报价已变化，请刷新后重试'))
+  const view = approvalView(q, me, false)
+  const record = q.approval
+  const text = String(reason || '').trim()
+  if (action === 'withdraw' && view?.canWithdraw) return writeApprovalEvent(q, record, 'WITHDRAWN', me)
+  if (action === 'return' && view?.canReturn && text.length >= 2) return writeApprovalEvent(q, record, 'RETURNED', me, text)
+  if (view?.canReturn && view.costChanged) return invalid('成本已更新，请退回报价并重新提交审批')
+  if ((action === 'approve' && view?.canApprove) || (action === 'escalate' && view?.canEscalate)) {
+    const validation = quoteBindingError(q, me)
+    if (validation) return validation
+    if (action === 'approve') return writeApprovalEvent(q, record, 'APPROVED', me)
+    const recipient = escalationCandidates(q, me).find(person => Number(person.userId) === Number(assigneeId))
+    if (!recipient) return invalid('请选择有效的加签人')
+    return writeApprovalEvent(q, { ...record, assigneeId:recipient.userId }, 'ESCALATED', me, `加签给 ${recipient.name}${text ? ' · '+text : ''}`)
+  }
+  return invalid('当前账号或审批状态不允许此操作，退回时须填写原因')
+}
+
+function quoteApprovalIssueError(q) {
+  if (!approvalRequired(q)) return null
+  if (q.approval?.status !== 'APPROVED' || q.approval.revisionNo !== Number(q.revisionNo || 1)) return invalid('请先完成本修订报价的审批')
+  if (approvalCostChanged(q)) return invalid('成本已更新，请重新提交审批')
+  if (JSON.stringify(q.approval.snapshot) !== JSON.stringify(approvalSnapshot(q))) return invalid('报价内容已变更，请重新提交审批')
+  return null
+}
+
 function quoteView(q,historical=false){
+  const me = operatorNow()
   const data=clone(q);delete data.revisionHistory
+  data.approval = approvalView(q, me, historical)
+  if (q.status === 'DRAFT' && (approvalPending(q) || data.approval?.canIssue) && q.approval?.documents) {
+    Object.assign(data, clone(q.approval.documents))
+  }
+  if (canCap(me.role, 'quote.cost.view')) {
+    data.internalMargin = q.approval?.margin && (q.status !== 'DRAFT' || approvalPending(q) || data.approval?.canIssue)
+      ? clone(q.approval.margin)
+      : q.status === 'DRAFT' ? quoteMargin(q.quoteType, q.lines) : null
+  }
   const owner=historical&&q.opportunitySnapshot&&!Object.hasOwn(q,'quoteOwnerId')?{id:q.opportunitySnapshot.ownerId,name:q.opportunitySnapshot.ownerName}:quoteSalesOwner(q);data.salesOwnerId=owner.id;data.salesOwnerName=owner.name
   data.quoteOwnerId = owner.id
   data.quoteOwnerName = owner.name
@@ -835,8 +1076,11 @@ export function saveQuotePolicy(input) {
   const tiers = (d.markupTiers ?? QUOTE_POLICY.markup_tiers).map(Number).sort((a, b) => a - b)
   if (!Number.isFinite(defaultCoef) || defaultCoef < 10 || defaultCoef > 200) return invalid('默认折扣系数须在 10%–200% 之间')
   if (tiers.some((x) => !Number.isInteger(x) || x <= 100 || x > 200) || new Set(tiers).size !== tiers.length) return invalid('上浮档须为 101%–200% 的唯一整数')
+  const marginMinBp = d.approvalMarginMinBp ?? approvalMarginMinBp()
+  if (!Number.isInteger(marginMinBp) || marginMinBp < 0 || marginMinBp > 10000) return invalid('加签毛利率阈值须在 0%–100% 之间，最多两位小数')
   QUOTE_POLICY.default_coef = defaultCoef
   QUOTE_POLICY.markup_tiers = tiers
+  QUOTE_POLICY.approval_margin_min_bp = marginMinBp
   return { code: 200, msg: '倍率与折扣策略已保存', data: clone(QUOTE_POLICY) }
 }
 
@@ -986,6 +1230,7 @@ export function priceQuoteLines(payload) {
         taxRateBp, taxRatesBp:totals.taxRatesBp,
       },
     }
+    if (canCap(me.role, 'quote.cost.view')) data.internalMargin = quoteMargin(quoteType, outLines)
     if (discountBlocked) data.priceNotice = '当前角色无改折扣权限，已按原价计算'
     return { code: 200, msg: '操作成功', data }
   } catch (e) {
@@ -1042,6 +1287,8 @@ function filterQuoteRows(rows, query) {
   if (opportunityId) rows = rows.filter((x) => Number(x.opportunityId) === Number(opportunityId))
   const quoteType = pick(query, 'quoteType', 'quote_type')
   if (quoteType) rows = rows.filter((x) => x.quoteType === quoteType)
+  const approvalStatus = pick(query, 'approvalStatus', 'approval_status')
+  if (approvalStatus) rows = rows.filter((x) => approvalView(x, operatorNow(), false)?.status === approvalStatus)
 
   const fuzzy=(value,needle)=>String(value||'').toLowerCase().includes(String(needle||'').trim().toLowerCase())
   if(query.quoteNo)rows=rows.filter(x=>fuzzy(x.quoteNo,query.quoteNo))
@@ -1072,7 +1319,7 @@ export function listQuotes(q) {
   if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看报价单')
   const query = q || {}
   // 范围裁剪在查询出口：数组保持全量，写路径与单号流水不受影响
-  const scoped = aliveQuotes().filter(row => quoteInScope(row, me))
+  const scoped = aliveQuotes().filter(row => quoteInScope(row, me) || assignedReviewer(row, me))
   let rows = filterQuoteRows(scoped, query)
 
   /* 新的在前：createTime 降序，同秒再按单号降序（保证翻页顺序稳定） */
@@ -1089,7 +1336,7 @@ export function listQuotes(q) {
   if (page.total === 0) {
     const alive = aliveQuotes()
     const scoped = alive.filter((x) => quoteInScope(x, me))
-    if (scoped.length === 0) out.emptyReason = alive.length === 0 ? 'NO_DATA' : 'OUT_OF_SCOPE'
+    if (scoped.length === 0 && !alive.some(x => assignedReviewer(x, me))) out.emptyReason = alive.length === 0 ? 'NO_DATA' : 'OUT_OF_SCOPE'
   }
   return out
 }
@@ -1164,8 +1411,9 @@ export function getQuote(quoteNo) {
   if(!canCap(me.role,'quote.view'))return denyCap(me,'quote.view','查看报价单')
   const root=quoteRoot(quoteNo)
   if(!root)return missingQuote(quoteNo)
-  if(!quoteInScope(root,me))return denyOutOfScope()
+  if(!quoteInScope(root,me) && !assignedReviewer(root,me))return denyOutOfScope()
   const key=quoteKey(quoteNo),historical=!!key.revision&&key.revision!==Number(root.revisionNo||1)
+  if (historical && !quoteInScope(root, me)) return denyOutOfScope()
   const q=historical?(root.revisionHistory||[]).find(item=>Number(item.revisionNo||1)===key.revision):root
   if(!q)return fail(new AppError('Q-4001','该修订版不存在'))
   return {code:200,msg:'操作成功',data:quoteView(q,historical)}
@@ -1176,8 +1424,9 @@ export function listQuoteVersions(quoteNo){
   if(!canCap(me.role,'quote.view'))return denyCap(me,'quote.view','查看报价历史版本')
   const root=quoteRoot(quoteNo)
   if(!root)return missingQuote(quoteNo)
-  if(!quoteInScope(root,me))return denyOutOfScope()
-  return {code:200,rows:[...(root.revisionHistory||[]).map(item=>quoteView(item,true)),quoteView(root)].sort((a,b)=>b.revisionNo-a.revisionNo)}
+  if(!quoteInScope(root,me) && !assignedReviewer(root,me))return denyOutOfScope()
+  const history = quoteInScope(root, me) ? root.revisionHistory || [] : []
+  return {code:200,rows:[...history.map(item=>quoteView(item,true)),quoteView(root)].sort((a,b)=>b.revisionNo-a.revisionNo)}
 }
 
 /** 同一主单号内对比两个已保存版本，沿用详情的范围检查。 */
@@ -1233,7 +1482,10 @@ export function createQuoteRevision(quoteNo,{reason,rowVersion,sourceRevisionRef
     if (!(error instanceof AppError)) throw error
     lines=basis ? inputs.map(quoteLineInputs) : clone(inputs);totals=basis ? summarize([],basis.taxRateBp) : {};needsPricingRefresh=true
   }
-  const previous=quoteView(q);delete previous.isHistorical
+  const previous = quoteView(q)
+  delete previous.isHistorical
+  delete previous.internalMargin
+  if (q.approval) previous.approval = clone(q.approval)
   q.revisionHistory=[...(q.revisionHistory||[]),previous]
   q.revisionNo=Number(q.revisionNo||1)+1;q.revisionId=`${q.quoteNo}:${q.revisionNo}`
   q.revisionReason=text;q.revisionCreatedAt=now();q.revisionBy=me.userId;q.revisionByName=me.name
@@ -1242,6 +1494,7 @@ export function createQuoteRevision(quoteNo,{reason,rowVersion,sourceRevisionRef
   q.lines=lines;Object.assign(q,totals);q.needsPricingRefresh=needsPricingRefresh
   for(const field of ['appendixSnapshot','companySnapshot','rejectReason','voidReason','issuedAt','acceptedAt','contractedAt'])delete q[field]
   delete q.restoredFromRevision
+  delete q.approval
   if (source) {
     const snapshot = clone(source)
     const fields = ['quoteType','customerCode','customerName','projectName','contactName','contactPhone','companyId','companySnapshot','appendixSnapshot','workOrderNo','workOrderSnapshot','taxRateBp','taxRatesBp','lines','remark','amountInclTaxFen','amountExclTaxFen','taxFen','standardAmountTotalFen','minCoefficientBp','minCoefficientLineNo','opportunityBasis']
@@ -1328,6 +1581,7 @@ function persistQuote(payload, issue = false) {
     /* 范围门：读被挡住、写也必须挡 —— 否则「看不到却能改」，用户以为没成功、实际数据已经动了。
        顺序是 能力（上面）→ 范围（这里）→ 业务规则（状态/乐观锁）。 */
     if (!quoteInScope(cur, me)) return denyOutOfScope()
+    if (approvalPending(cur)) return invalid('审批中，请撤回或退回后再编辑')
     if (cur.restoredFromRevision) return invalid('历史快照草稿可直接发出，修改请生成按最新配置取价的修订')
     if (cur.status !== EDITABLE) {
       return fail(new AppError('Q-4004',
@@ -1541,6 +1795,8 @@ function persistQuote(payload, issue = false) {
   if (!company) return invalid(`请选择有效服务主体：${companyId || '未选择'}`)
   if (issue && !(Number(totals.amountInclTaxFen)>0)) return issueProblemsResult([{field:'amount',msg:'含税合计须大于 0 元'}])
 
+  if (issue && basis) return invalid('请先保存并完成本修订报价的审批，再发出已保存版本')
+
   if (isCreate) {
     const no = nextQuoteNo()
     if (quotes.some((x) => String(x.quoteNo) === no)) {
@@ -1643,6 +1899,10 @@ function persistQuote(payload, issue = false) {
   Object.keys(totals).forEach((k) => { q[k] = totals[k] })
   q.lines = lines
   q.remark = remark
+  if (q.approval?.status === 'APPROVED' && JSON.stringify(q.approval.snapshot) !== JSON.stringify(approvalSnapshot(q))) {
+    q.approval.status = 'STALE'
+    q.approval.events.push({ id: nextId(), status: 'STALE', by: me.name, at: now(), reason: '报价内容已变更' })
+  }
   q.rowVersion = Number(q.rowVersion || 1) + 1
   q.updateTime = now()
   q.updateBy = me.userId
@@ -1685,12 +1945,10 @@ function collectQuoteIssueProblems(input, { basis, me, reprice = false } = {}) {
     if (basis && line.modelCode && !basis.products.some(item=>item.model===line.modelCode)) rowIssue('modelCode','该型号已不在商机需求中')
     const coefficient = lineCoefficient(line)
     if (!Number.isFinite(coefficient) || coefficient<COEF_MIN || coefficient>COEF_MAX) {
-      rowIssue('coefficient',`系数须为 ${COEF_MIN}%–${COEF_MAX}%`)
-    } else if (coefficient<50) {
-      rowIssue('coefficient','系数低于 50%，需走特批，系统内无法直接发出')
+      rowIssue('coefficient',`折扣率须为 ${COEF_MIN}%–${COEF_MAX}%`)
     }
     if (coefficient<100 && String(line.discountReason||'').trim().length<2) rowIssue('discountReason','请填写议价理由（至少 2 个字）')
-    if (reprice && !canCap(me.role,'quote.price') && coefficient!==defaultCoefficient()) rowIssue('coefficient','当前账号无权调整报价系数')
+    if (reprice && !canCap(me.role,'quote.price') && coefficient!==defaultCoefficient()) rowIssue('coefficient','当前账号无权调整折扣率')
     if (reprice && !basis && line.taxRateBp!==undefined && (line.taxRateBp===null || line.taxRateBp==='' || !Number.isInteger(Number(line.taxRateBp)) || Number(line.taxRateBp)<0 || Number(line.taxRateBp)>10000)) {
       rowIssue('taxRateBp','税率须为 0%–100%，最多保留两位小数')
     }
@@ -1760,6 +2018,12 @@ function issueProblemsResult(problems) {
 }
 
 export function validateQuoteIssue(input) {
+  const validation = validateQuoteForIssue(input)
+  if (validation.code !== 200 || typeof input !== 'string') return validation
+  return quoteApprovalIssueError(findQuote(input)) || validation
+}
+
+function validateQuoteForIssue(input) {
   const me = operatorNow()
   if (!canCap(me.role, 'quote.issue')) return denyCap(me, 'quote.issue', '发出报价单')
   if (typeof input !== 'string') {
@@ -1811,19 +2075,32 @@ export function validateQuoteIssue(input) {
   return issueProblemsResult([...problems,...lineProblems])
 }
 
-export function issueQuote(quoteNo) {
+export function issueQuote(quoteNo, { rowVersion } = {}) {
   const validation = validateQuoteIssue(quoteNo)
   if (validation.code!==200) return validation
   const q = findQuote(quoteNo)
+  if (rowVersion != null && rowVersion !== q.rowVersion) return fail(new AppError('Q-2002', '报价已变化，请刷新后重试'))
   const me = operatorNow()
   freezeIssuedQuote(q,me)
   return { code: 200, msg: `已发出 ${q.quoteNo}`, data: { quoteNo: q.quoteNo, status: q.status, issuedAt: q.issuedAt } }
 }
 
+function quoteDocumentSnapshots(q) {
+  if (q.restoredFromRevision) return clone({ companySnapshot: q.companySnapshot, appendixSnapshot: q.appendixSnapshot })
+  return {
+    appendixSnapshot: {
+      serviceAppendix: QUOTE_SERVICE_CONTENT.map(group => serviceTemplate(group, QUOTE_SERVICE_LEVELS.find(level => level.code === group.levelCode)?.name)),
+      inspectionTemplate: inspectionTemplate(QUOTE_POLICY.inspection_template, QUOTE_INSPECTION_STANDARD),
+      inspectionStandard: clone(QUOTE_INSPECTION_STANDARD),
+    },
+    companySnapshot: clone(QUOTE_COMPANIES.list.find(x => x.id === q.companyId) || QUOTE_COMPANIES.list.find(x => x.id === QUOTE_COMPANIES.defaultId) || {}),
+  }
+}
+
 function freezeIssuedQuote(q,me) {
+  const documents = q.approval?.documents || quoteDocumentSnapshots(q)
   setQuoteStatus(q, 'ISSUED', me)
-  if (!q.restoredFromRevision) q.appendixSnapshot = { serviceAppendix: QUOTE_SERVICE_CONTENT.map(group => serviceTemplate(group, QUOTE_SERVICE_LEVELS.find(level => level.code === group.levelCode)?.name)), inspectionTemplate: inspectionTemplate(QUOTE_POLICY.inspection_template, QUOTE_INSPECTION_STANDARD), inspectionStandard: clone(QUOTE_INSPECTION_STANDARD) }
-  if (!q.restoredFromRevision) q.companySnapshot = clone(QUOTE_COMPANIES.list.find((x) => x.id === q.companyId) || QUOTE_COMPANIES.list.find((x) => x.id === QUOTE_COMPANIES.defaultId) || {})
+  Object.assign(q, clone(documents))
 }
 
 /**
@@ -1843,6 +2120,7 @@ function moveQuote(quoteNo, opts) {
   if (!q) return missingQuote(quoteNo)
 
   if (!quoteInScope(q,me)) return denyOutOfScope()
+  if (approvalPending(q)) return invalid('请撤回或退回审批后再操作')
   if (opts.to !== 'CONTRACTED' && linkedQuoteOpportunity(q)?.status === 'WIN') return invalid('关联商机已签约，报价已锁定')
   // 状态先判：状态不允许时，说「原因没填」是误导（先让人看到真正拦住他的那句）
   try {
@@ -1903,6 +2181,7 @@ export function deleteQuote(quoteNo) {
   if (!q) return missingQuote(quoteNo)
   if (!quoteInScope(q, me)) return denyOutOfScope()
   if (linkedQuoteOpportunity(q)?.status === 'WIN') return invalid('关联商机已签约，报价已锁定')
+  if (approvalPending(q)) return invalid('请撤回或退回审批后再删除')
   if(q.revisionHistory?.length)return invalid('已有已发历史版本的报价不可整单删除，请作废当前修订草稿，历史版本将继续保留')
   if (q.status !== EDITABLE) {
     return fail(new AppError('Q-4005',
@@ -2259,14 +2538,15 @@ export function deleteQuoteRepairFault({id}={}){
  row.status='DELETED';return {code:200,msg:'已删除故障现象'}
 }
 
-export function listRepairCodes({ includeHistory = false } = {}) {
+export function listRepairCodes({ includeHistory = false, includeCost = false } = {}) {
   const me = operatorNow()
-  if (!canCap(me.role, 'quote.view')) return denyCap(me, 'quote.view', '查看维修报价代码')
+  if (!canCap(me.role, 'quote.repair.view')) return denyCap(me, 'quote.repair.view', '查看维修报价代码')
   const history = QUOTE_REPAIR_CODES.filter(row => row.status !== 'DELETED').slice().sort((a,b) => a.repair_code === b.repair_code ? byEffectiveDesc(a,b) : a.repair_code.localeCompare(b.repair_code))
   if (includeHistory) return { code:200, msg:'操作成功', rows:history.map(clone) }
   const groups = new Map()
   history.forEach(row => { if (!groups.has(row.repair_code)) groups.set(row.repair_code,[]); groups.get(row.repair_code).push(row) })
   const rows = [...groups.values()].map(versions => ({ ...clone(versions[0]), status: versions.some(row => row.status === 'ENABLED') ? 'ENABLED' : 'DISABLED', versionCount: versions.length }))
+  if (includeCost) rows.forEach(row => { row.cost = clone(repairQuoteCost(row.repair_code)) })
   return { code:200, msg:'操作成功', rows }
 }
 
@@ -2363,11 +2643,16 @@ export function saveRepairCode(p) {
     fault_symptom: faultSymptom, work_days_min: Number(daysMin), work_days_max: Number(daysMax),
     std_price_fen: stdPriceFen, effective_at: eff, status: isNew ? 'ENABLED' : 'DISABLED', created_by: me.name, created_at: priceNow(),
   }
+  if (Object.hasOwn(d, 'unitCostFen')) {
+    const cost = validateRepairUnitCost(repairCode, d.unitCostFen, d.costVersion ?? null)
+    if (cost.error) return {...cost.error, field:'costYuan'}
+    storeRepairUnitCost(me, repairCode, d.unitCostFen, cost.previous)
+  }
   QUOTE_REPAIR_CODES.push(row)
   return { code: 200, msg: `${isNew ? '已新增维修报价代码' : '已追加维修报价版本'}：${repairCode}`, data: clone(row) }
 }
 
-export function saveRepairCodeCopy({ sourceId, targetModelCode, workDaysMin, workDaysMax, effectiveAt } = {}) {
+export function saveRepairCodeCopy({ sourceId, targetModelCode, workDaysMin, workDaysMax, effectiveAt, unitCostFen } = {}) {
   const me = operatorNow()
   if (!canCap(me.role, 'quote.config')) return denyCap(me, 'quote.config', '复制维修报价代码')
   const source = QUOTE_REPAIR_CODES.find(row => Number(row.id) === Number(sourceId) && row.status !== 'DELETED')
@@ -2377,6 +2662,7 @@ export function saveRepairCodeCopy({ sourceId, targetModelCode, workDaysMin, wor
   return saveRepairCode({ createNew: true, scope: 'MODEL', modelCode: targetCode,
     ...(source.fault_catalog_ids ? { faultIds:source.fault_catalog_ids } : { faultSymptom:source.fault_symptom }),
     stdPriceFen: source.std_price_fen,
+    ...(unitCostFen !== undefined ? {unitCostFen, costVersion:null} : {}),
     workDaysMin: workDaysMin ?? source.work_days_min, workDaysMax: workDaysMax ?? source.work_days_max,
     effectiveAt: effectiveAt || priceNow() })
 }

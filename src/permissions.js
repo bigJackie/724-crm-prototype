@@ -22,9 +22,12 @@
  *   （guardMsg 判角色与归属、scopeFilter 判数据范围、saveStaff/saveDict 判部门）。
  */
 
+import { QUOTE_REVIEWER_ROLE } from './mock/constants.js'
+
 const MARKET = ['SUPER_ADMIN', 'MARKET_ADMIN', 'MARKET_STAFF']
 const REPORT_ROLES = ['SUPER_ADMIN', 'MARKET_ADMIN', 'SALES_DIRECTOR', 'BOSS']
 const QUOTE_VIEW_ROLES = ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT', 'MARKET_ADMIN', 'BIZ_MANAGER']
+const APPROVAL_QUOTE_VIEW_ROLES = [...QUOTE_VIEW_ROLES, QUOTE_REVIEWER_ROLE]
 const DEPT_ADMIN = ['SUPER_ADMIN', 'MARKET_ADMIN', 'SALES_DIRECTOR']
 
 /** 模块 → 可见角色 */
@@ -40,7 +43,7 @@ export const MODULE_ROLES = {
   /* 报价配置（费率矩阵 / 维修报价代码）：只有销售侧需要。
      销售必须能看——报价前要确认当前费率；改的权限留给负责人与超管（见 CAP_ROLES）。
      市场部与商务、工程师不进：他们不定价。 */
-  quoteConfig: ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES'],
+  quoteConfig: ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'BIZ_MANAGER'],
   /* 分配台给市场部与销售负责人；销售与助理只用「我的线索」 */
   assign: ['SUPER_ADMIN', 'MARKET_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'],
   /* 客户档案：**所有能建线索的角色都必须能看到** —— 登记线索时就要查「这个客户有没有档案、
@@ -52,7 +55,7 @@ export const MODULE_ROLES = {
   /* 助理要能进：报价单是助理在录（建单、录明细、整理附件），
      但不给他赢单/丢单这类动作 —— 那些由 CAP_ROLES 控制，跟模块可见性是两件事。
      只给入口，不等于给权限。 */
-  quotes: QUOTE_VIEW_ROLES,
+  quotes: APPROVAL_QUOTE_VIEW_ROLES,
   opportunity: ['SUPER_ADMIN', 'SALES', 'SALES_DIRECTOR', 'BIZ_MANAGER', 'ASSISTANT'],
   /* 报表：市场部负责人看渠道与处理进度，销售负责人看团队转化，管理层看经营指标 */
   report: REPORT_ROLES,
@@ -66,6 +69,7 @@ const QUOTE_REPORT_ROLES = REPORT_ROLES.filter(role => QUOTE_VIEW_ROLES.includes
 
 /** 页签 → 可见角色（未列出的页签继承模块权限） */
 export const TAB_ROLES = {
+  'workbench.approvals': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT', 'BIZ_MANAGER', QUOTE_REVIEWER_ROLE],
   'salesReport.quote': QUOTE_REPORT_ROLES,
   'lead.create': MARKET,
   'lead.import': MARKET,
@@ -117,7 +121,8 @@ export const CAP_ROLES = {
   /* 商务也要能看：合同金额本来就是商务盯的口径，而报价是它的上游 ——
      打开商机只看到「有没有合同」却看不到「报过几次价、报了多少钱」，等于把因果截断。
      只给 view，不给任何写能力。 */
-  'quote.view': QUOTE_VIEW_ROLES,
+  'quote.view': APPROVAL_QUOTE_VIEW_ROLES,
+  'quote.repair.view': QUOTE_VIEW_ROLES,
   'quote.report': QUOTE_REPORT_ROLES,
   'quote.create': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT', 'BIZ_MANAGER'],
   'quote.edit': ['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT', 'BIZ_MANAGER'],
@@ -137,6 +142,9 @@ export const CAP_ROLES = {
   /* 维护报价配置（费率矩阵 / 维修报价代码）。按本文件顶部 MODULE_ROLES.quoteConfig 的口径：
      销售要能**看**当前费率（报价前确认），**改**只给负责人与超管 —— 改一格费率会改变后续
      所有报价的金额，这是定价权，不该与录单权同级。 */
+  'quote.cost.view': ['SUPER_ADMIN', 'BIZ_MANAGER', 'SALES_DIRECTOR', QUOTE_REVIEWER_ROLE],
+  'quote.approval.all': ['SUPER_ADMIN'],
+  'quote.approval.review': ['SUPER_ADMIN', 'SALES_DIRECTOR', QUOTE_REVIEWER_ROLE],
   'quote.config': ['SUPER_ADMIN', 'SALES_DIRECTOR'],
   'quote.model.delete': ['SUPER_ADMIN', 'SALES_DIRECTOR'],
   'quote.repair.delete': ['SUPER_ADMIN', 'SALES_DIRECTOR'],

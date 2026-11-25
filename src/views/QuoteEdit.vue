@@ -3,9 +3,10 @@
     <div v-show="!draftPreview">
     <el-card v-if="loadError" shadow="never"><el-empty :description="loadError.msg"><el-button @click="goBack">返回报价单列表</el-button></el-empty></el-card>
     <template v-else>
-      <div class="page-head"><div><h2>{{ isNew ? '新建报价' : form.quoteNo + ' · v' + form.revisionNo }} <QuoteStatusTag v-if="!isNew" :status="status" :label="statusLabel"/></h2></div><div class="editor-actions"><el-button @click="goBack">返回列表</el-button><el-button v-if="editable" :disabled="!canPersist" :loading="saving" @click="doSaveDraft">保存草稿</el-button><el-button @click="previewDraft">预览报价单</el-button><el-button v-if="!isNew && editable && form.revisionNo===1 && can('quote.delete')" type="danger" plain @click="doDelete">删除</el-button><el-button v-if="editable && can('quote.issue')" type="primary" :disabled="!canPersist" :loading="issuing" @click="doIssue">发出报价</el-button></div></div>
+      <div class="page-head"><div><h2>{{ isNew ? '新建报价' : form.quoteNo + ' · v' + form.revisionNo }} <QuoteStatusTag v-if="!isNew" :status="status" :label="statusLabel"/></h2></div><div class="editor-actions"><el-button @click="goBack">返回列表</el-button><el-button v-if="editable" :disabled="!canPersist" :loading="saving" @click="doSaveDraft">保存草稿</el-button><el-button @click="previewDraft">预览报价单</el-button><el-button v-if="!isNew && editable && form.revisionNo===1 && can('quote.delete')" type="danger" plain @click="doDelete">删除</el-button><el-button v-if="editable && can('quote.issue') && (isNew || frozenQuote?.approval?.canSubmit)" type="primary" :disabled="!canPersist" :loading="issuing" @click="doSubmitApproval">提交审批</el-button><el-button v-if="editable && can('quote.issue') && frozenQuote?.approval?.canIssue" type="primary" :disabled="hasUnsavedChanges" :loading="issuing" @click="doIssue">发出报价</el-button></div></div>
+      <QuoteApproval v-if="!isNew && !draftPreview" :quote="frozenQuote" :show-submit="frozenQuote?.restoredFromRevision!=null" :show-records="false" @changed="afterApproval"/>
       <el-alert v-if="frozenQuote?.requiresOpportunitySetup && !frozenQuote.commercialLocked" title="请先在商机补齐服务主体和税率" type="warning" :closable="false" class="mb12"/>
-      <el-alert v-else-if="!editable"  :title="readonlyTitle" type="warning" :closable="false" class="mb12"/>
+      <el-alert v-else-if="!editable && !approvalLocked" :title="readonlyTitle" type="warning" :closable="false" class="mb12"/>
       <el-card shadow="never" class="mb16" data-guide="quote-form">
         <template #header><div class="card-head"><b>① 基本信息</b></div></template>
         <el-form ref="formRef" :model="form" :rules="rules" label-position="top" class="quote-basic">
@@ -41,8 +42,8 @@
           <div class="card-head">
             <b>② 明细行 <el-tag size="small" type="info">{{ form.lines.length }} 行</el-tag></b>
             <div class="batch-coef">
-              <span class="muted">整单批量填充系数</span>
-              <el-input-number v-model="batchCoef" :min="10" :max="200" :controls="false" :disabled="ro || !can('quote.price')" style="width:80px" aria-label="整单折扣系数（%）"/>
+              <span class="muted">批量填充折扣率</span>
+              <el-input-number v-model="batchCoef" :min="10" :max="200" :controls="false" :disabled="ro || !can('quote.price')" style="width:80px" aria-label="整单折扣率（%）"/>
               <span>%</span>
               <el-button size="small" :disabled="ro || !can('quote.price')" @click="applyBatchCoef">应用到所有行</el-button>
               <el-button v-if="quantityErrors.size" size="small" type="danger" plain @click="clearOverflow">清理超量明细</el-button>
@@ -62,7 +63,7 @@
           <thead><tr><th>#</th><th>型号 <span class="required">*</span></th><th>数量 <span class="required">*</span></th>
             <template v-if="form.quoteType==='MAINT'"><th>档位 <span class="required">*</span></th><th>使用年限 / 区间 <span class="required">*</span></th></template>
             <template v-else><th>服务工单</th><th>报价代码 <span class="required">*</span></th><th>序列号（SN）</th></template>
-            <th>税率</th><th>系数 %</th><th class="num">最终单价 / 行金额 / 适用</th><th class="line-action-cell">操作</th></tr>
+            <th>税率</th><th>折扣率 %</th><th class="num">最终单价 / 行金额 / 适用</th><th class="line-action-cell">操作</th></tr>
           </thead>
           <tbody><template v-for="(row,index) in form.lines" :key="row.uid"><tr :data-row-key="row.uid" :class="{'row--error':row.uid===errorUid || quantityErrors.has(row.modelCode) || issueRows.has(row.uid)}" @change="rememberEditedRow(row)">
             <td>{{ index+1 }}</td>
@@ -118,7 +119,7 @@
               <el-input-number v-else v-model="row.taxPercent" :class="{'invalid-input':row.taxPercent==null || !Number.isFinite(Number(row.taxPercent)) || row.taxPercent<0 || row.taxPercent>100}" size="small" :min="0" :max="100" :precision="2" :controls="false" :disabled="ro" aria-label="税率（%）"/>
               <div class="field-hint">税额 {{ fenToYuanText(pricedOf(row).taxFen) }}</div>
             </td>
-            <td><el-input-number v-model="row.coefficient" size="small" :min="10" :max="200" :controls="false" :disabled="ro || !can('quote.price')" aria-label="折扣系数（%）"/></td>
+            <td><el-input-number v-model="row.coefficient" size="small" :min="10" :max="200" :controls="false" :disabled="ro || !can('quote.price')" aria-label="折扣率（%）"/></td>
             <td class="num"><b>{{ fenToYuanText(pricedOf(row).lineAmountFen) }}</b><div class="field-hint">单价 {{ fenToYuanText(pricedOf(row).unitPriceFinalFen) }}</div><div class="field-hint apply-rate">适用：{{ pricedOf(row).rateText || '—' }}</div></td>
             <td class="line-action-cell"><div class="line-actions"><el-button link type="primary" size="small" @click="toggleMore(row)">{{ row.expanded?'收起':'更多' }}</el-button><el-button v-if="!ro && (!managed || quantityErrors.has(row.modelCode))" link type="danger" size="small" @click="removeLine(row)">删除</el-button></div></td>
           </tr><tr v-if="row.expanded" class="line-more"><td :colspan="form.quoteType==='MAINT' ? 9 : 10"><div class="more-fields"><div><label>标准单价 / 来源（只读）</label><b>{{ fenToYuanText(pricedOf(row).unitPriceStdFen) }}</b><div class="field-hint">{{ pricedOf(row).rateText || '—' }} · 取价时点 {{ pricedOf(row).pricedAt || pricedOf(row).priceAsOfAt || '—' }}</div></div><div><label>折扣快捷档（来自配置中心）</label><div class="editor-actions"><el-button v-for="coef in [100,...markupTiers,90,85,70]" :key="coef" size="small" :disabled="ro || !can('quote.price')" @click="row.coefficient=coef">{{ coef }}%</el-button></div></div><div><label>议价理由 <span v-if="Number(row.coefficient)<100" class="required">*</span></label><el-input v-model="row.discountReason" :disabled="ro" placeholder="折扣低于 100% 必填，至少 2 个字" :class="{'invalid-input':Number(row.coefficient)<100&&row.discountReason.trim().length<2}"/></div><div><label>备注</label><el-input v-model="row.remark" :disabled="ro" placeholder="会印在报价单上" maxlength="200"/></div></div></td></tr></template></tbody>
@@ -127,7 +128,8 @@
         <div v-if="!ro && !opportunityControlled" class="lines-foot"><el-button type="primary" plain @click="addLine">＋ 添加明细行</el-button></div>
       </el-card>
       <el-card shadow="never" class="mb16" data-guide="quote-summary"><template #header><div class="card-head"><b>③ 实时算价</b></div></template>
-        <div class="quote-summary" :class="{'is-stale':stale}"><div><span>标准合计（折扣前）</span><b>{{ fenToYuanText(summary.standardAmountTotalFen) }}</b></div><div><span>整单最小系数</span><b>{{ summary.minCoefficientBp==null?'—':summary.minCoefficientBp/100+'%' }}</b></div><div><span>未税金额</span><b>{{ fenToYuanText(summary.amountExclTaxFen) }}</b></div><div><span>税额（按行税率）</span><b>{{ fenToYuanText(summary.taxFen) }}</b></div><div class="summary-total"><span>含税合计</span><b>{{ fenToYuanText(summary.amountInclTaxFen) }}</b></div></div>
+        <div class="quote-summary" :class="{'is-stale':stale}"><div><span>标准合计（折扣前）</span><b>{{ fenToYuanText(summary.standardAmountTotalFen) }}</b></div><div><span>整单最低折扣率</span><b>{{ summary.minCoefficientBp==null?'—':summary.minCoefficientBp/100+'%' }}</b></div><div><span>未税金额</span><b>{{ fenToYuanText(summary.amountExclTaxFen) }}</b></div><div><span>税额（按行税率）</span><b>{{ fenToYuanText(summary.taxFen) }}</b></div><div class="summary-total"><span>含税合计</span><b>{{ fenToYuanText(summary.amountInclTaxFen) }}</b></div></div>
+        <QuoteMargin v-if="!approvalLocked && !stale" :margin="internalMargin" />
         <el-alert v-if="stale" title="当前明细算价失败，合计是上次成功的结果，不能据此发出。" type="warning" :closable="false" class="mt12"/>
       </el-card>
     </template>
@@ -153,6 +155,9 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vu
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, View } from '@element-plus/icons-vue'
 import Mock from '@/mock'
+import {confirmQuoteApprovalRecipient} from '@/lib/quote/approval-confirm'
+import QuoteApproval from './components/QuoteApproval.vue'
+import QuoteMargin from './components/QuoteMargin.vue'
 import { canCap } from '@/permissions'
 import { fenToYuanText, taxRateText } from '@/quote-display'
 import QuoteStatusTag from './components/QuoteStatusTag.vue'
@@ -262,6 +267,7 @@ const matchingRepairCodeHints = computed(() => {
    否则「用户改输入」与「后端回填」会互相覆盖 */
 const pricedMap = ref({})
 const summary = ref({})
+const internalMargin = ref(null)
 const priceError = ref('')
 const priceNotice = ref('')
 const stale = ref(false)
@@ -298,7 +304,8 @@ const defaultValidDays = () => {
 
 /* ---------- 权限与可编辑性 ---------- */
 const act = computed(() => Mock.quoteActions(isNew.value ? 'DRAFT' : status.value))
-const editable = computed(() => (isNew.value ? can('quote.create') : !form.isHistorical && !frozenQuote.value?.commercialLocked && !frozenQuote.value?.requiresOpportunitySetup && !frozenQuote.value?.restoredFromRevision && act.value.canEdit && can('quote.edit')))
+const approvalLocked = computed(() => ['REVIEW','ESCALATED'].includes(frozenQuote.value?.approval?.status))
+const editable = computed(() => (!approvalLocked.value && (isNew.value ? can('quote.create') : !form.isHistorical && !frozenQuote.value?.commercialLocked && !frozenQuote.value?.requiresOpportunitySetup && !frozenQuote.value?.restoredFromRevision && act.value.canEdit && can('quote.edit'))))
 const ro = computed(() => !editable.value)
 
 /* 折扣死锁：没有 quote.price、但单子里已有折扣 → 保存/发出必然被后端 403。
@@ -687,9 +694,9 @@ function addLine() {
 
 function applyBatchCoef() {
   const value = Number(batchCoef.value)
-  if (!Number.isFinite(value) || value < 10 || value > 200) return ElMessage.error('系数须在 10%–200% 之间')
+  if (!Number.isFinite(value) || value < 10 || value > 200) return ElMessage.error('折扣率须在 10%–200% 之间')
   form.lines.forEach((line) => { line.coefficient = value })
-  ElMessage.success(`已将整单系数填充为 ${value}%`)
+  ElMessage.success(`已将折扣率填充为 ${value}%`)
 }
 
 async function removeLine(row) {
@@ -759,17 +766,17 @@ function schedulePrice() {
 }
 
 function runPrice() {
-  if(frozenQuote.value && (status.value!=='DRAFT' || form.isHistorical || frozenQuote.value.restoredFromRevision)){
-    const snapshot=frozenQuote.value;pricedMap.value=Object.fromEntries(form.lines.map((row,index)=>[row.uid,snapshot.lines[index]||{}]));summary.value={...snapshot};priceError.value='';stale.value=false;return
+  if(frozenQuote.value && (status.value!=='DRAFT' || form.isHistorical || frozenQuote.value.restoredFromRevision || approvalLocked.value || (frozenQuote.value.approval?.canIssue && !hasUnsavedChanges.value))){
+    const snapshot=frozenQuote.value;pricedMap.value=Object.fromEntries(form.lines.map((row,index)=>[row.uid,snapshot.lines[index]||{}]));summary.value={...snapshot};internalMargin.value=snapshot.internalMargin || null;priceError.value='';stale.value=false;return
   }
-  const sent = form.lines.filter(isRowReady)
+  const sent = form.lines.flatMap((row, index) => isRowReady(row) ? [{ row, lineNo: index + 1 }] : [])
   const seq = ++priceSeq
   let r
   try {
     r = Mock.priceQuoteLines({
       quoteType: form.quoteType,
       taxRateBp: form.taxRateBp,
-      lines: sent.map(toPayloadLine),
+      lines: sent.map(({ row, lineNo }) => ({ ...toPayloadLine(row), lineNo })),
     })
   } catch (e) {
     /* 接口没上线是开发期问题，不该让整页白屏：退化成行内提示，其余功能照常 */
@@ -784,7 +791,7 @@ function runPrice() {
     priceError.value = r.msg
     pricedMap.value = {}
     stale.value = true
-    const bad = r.lineNo ? sent[Number(r.lineNo) - 1] : null
+    const bad = r.lineNo ? form.lines[Number(r.lineNo) - 1] : null
     errorUid.value = bad ? bad.uid : ''
     if(bad&&!bad.hadPriceError){bad.expanded=true;bad.hadPriceError=true}
     return
@@ -796,11 +803,12 @@ function runPrice() {
   const data = r.data || {}
   const map = {}
   ;(data.lines || []).forEach((l, i) => {
-    const row = sent[i]
+    const row = sent[i]?.row
     if (row) map[row.uid] = l
   })
   pricedMap.value = map
   summary.value = data.summary || {}
+  internalMargin.value = data.internalMargin || null
   priceNotice.value = data.priceNotice || ''
 }
 
@@ -932,8 +940,8 @@ function loadQuote(quoteNo) {
   }
   loadError.value = null
   fillForm(r.data || {})
-  runPrice()
   markClean()
+  runPrice()
 }
 
 function showQuoteMutationError(result) {
@@ -1138,45 +1146,59 @@ async function doSaveDraft() {
   }
 }
 
-async function doIssue() {
-  const problems = []
+async function doSubmitApproval() {
+  if (!await validateAll()) return
   issueRows.clear()
-  try { await formRef.value?.validate() }
-  catch (fields) {
-    for (const [field, errors] of Object.entries(fields)) {
-      for (const error of errors) problems.push({field,msg:error.message})
-    }
-  }
-  if (pendingSync.value) problems.push({field:'lines',msg:'请先同步商机明细'})
-  const validation = Mock.validateQuoteIssue(buildPayload())
-  if (validation.code!==200) {
-    for (const problem of validation.issues || [{msg:validation.msg}]) {
-      if (!problem.lineNo && problems.some(item=>item.field && item.field===problem.field)) continue
-      problems.push(problem)
-    }
-  }
-  if (problems.length) return showIssueErrors(problems)
+  issuing.value = true
   try {
-    await ElMessageBox.confirm(
-      (!managed.value && form.quoteType==='REPAIR' && form.lines.some(line=>!String(line.serialNo||'').trim()) ? '有维修明细未填序列号，纸面将显示「—」。' : '') + '发出后本版内容和金额冻结，客户看到的金额以本次发出为准。确认发出？',
-      '发出报价',
-      { type: 'warning', confirmButtonText: '确认发出', cancelButtonText: '取消' }
-    )
-  } catch (e) {
+    if (!await confirmQuoteApprovalRecipient()) return
+    let quote = frozenQuote.value
+    if (isNew.value || hasUnsavedChanges.value) {
+      const saved = Mock.saveQuote(buildPayload())
+      if (saved.code !== 200) return showQuoteMutationError(saved)
+      quote = saved.data
+      markClean()
+    }
+    const result = Mock.submitQuoteApproval(quote.revisionRef, { rowVersion: quote.rowVersion })
+    afterApproval(result.code === 200 ? result.data : quote)
+    if (result.code !== 200) {
+      if (result.issues?.length) return showIssueErrors(result.issues)
+      return showQuoteMutationError(result)
+    }
+    ElMessage.success('已提交审批')
+  } finally {
+    issuing.value = false
+  }
+}
+
+function afterApproval(quote) {
+  if (!isNew.value && Mock.getQuote(quote.revisionRef).code===403) {
+    return router.replace({path:'/workbench',query:{tab:'approvals',scope:'handled',quote:quote.revisionRef}})
+  }
+  if (isNew.value) router.replace(`/quote/${quote.revisionRef}`)
+  else loadQuote(quote.revisionRef)
+}
+
+async function doIssue() {
+  if (hasUnsavedChanges.value) return
+  const ref = form.revisionRef || form.quoteNo
+  const version = rowVersion.value
+  const validation = Mock.validateQuoteIssue(ref)
+  if (validation.code !== 200) return showIssueErrors(validation.issues || [{msg:validation.msg}])
+  try {
+    await ElMessageBox.confirm('发出后本版内容和金额冻结。确认发出？', '发出报价', {
+      type: 'warning', confirmButtonText: '确认发出', cancelButtonText: '取消',
+    })
+  } catch {
     return
   }
+  if (hasUnsavedChanges.value) return
   issuing.value = true
-  const r = Mock.issueEditedQuote(buildPayload())
+  const result = Mock.issueQuote(ref, { rowVersion: version })
   issuing.value = false
-  if (r.code !== 200) {
-    if (r.issues?.length) return showIssueErrors(r.issues)
-    return showQuoteMutationError(r)
-  }
-  markClean()
-  ElMessage.success(r.msg)
-  const ref = r.data.revisionRef || r.data.quoteNo
-  if (isNew.value) router.replace(`/quote/${ref}`)
-  else loadQuote(ref)
+  if (result.code !== 200) return showQuoteMutationError(result)
+  ElMessage.success(result.msg)
+  loadQuote(ref)
 }
 
 function showIssueErrors(problems) {

@@ -2,9 +2,17 @@
   <div class="policy-page">
     <el-alert v-if="!canConfig" type="info" :closable="false" show-icon class="mb12" title="当前角色只读：请联系销售负责人或系统管理员维护报价策略。" />
     <div class="policy-grid">
+      <el-card shadow="never" class="approval-policy">
+        <template #header><b>报价审批策略</b></template>
+        <el-form label-position="top">
+          <el-form-item label="维修报价毛利率低于此值时必须加签" required :error="marginError">
+            <div class="input-row"><el-input-number v-model="marginMin" :min="0" :max="100" :precision="2" :controls="false" :disabled="!canConfig" aria-label="加签毛利率阈值"/><span>%</span><el-button type="primary" :disabled="!canConfig" @click="saveApproval">保存</el-button></div>
+          </el-form-item>
+        </el-form>
+      </el-card>
       <el-card shadow="never">
         <template #header><div class="section-head"><b>默认折扣系数</b></div></template>
-        <div class="field"><label title="高于100%为上浮；低于100%须填写议价理由，低于50%须特批">默认系数（%）</label><div class="input-row"><el-input-number v-model="defaultCoef" :min="10" :max="200" :step="5" :controls="false" :disabled="!canConfig" /><el-button type="primary" :disabled="!canConfig" @click="save">保存</el-button></div></div>
+        <div class="field"><label title="高于100%为上浮；低于100%须填写议价理由。低毛利按下方审批策略触发加签">默认系数（%）</label><div class="input-row"><el-input-number v-model="defaultCoef" :min="10" :max="200" :step="5" :controls="false" :disabled="!canConfig" /><el-button type="primary" :disabled="!canConfig" @click="save">保存</el-button></div></div>
       </el-card>
       <el-card shadow="never">
         <template #header><div class="section-head"><b>对外上浮档</b></div></template>
@@ -24,11 +32,20 @@ const canConfig = canCap((Mock.crmMe().data || {}).role, 'quote.config')
 const defaultCoef = ref(100)
 const tiers = ref([110,115,120])
 const newTier = ref(null)
+const marginMin = ref(30), marginError = ref('')
 function load() {
   const r = Mock.quoteEnums()
   if (r.code !== 200) return ElMessage.error(r.msg)
   defaultCoef.value = Number(r.data?.policy?.default_coef || 100)
   tiers.value = (r.data?.policy?.markup_tiers || []).slice()
+  marginMin.value = (r.data?.policy?.approval_margin_min_bp ?? 3000) / 100
+}
+function saveApproval() {
+  marginError.value = Number.isFinite(marginMin.value) ? '' : '请输入加签毛利率阈值'
+  if (marginError.value) return
+  const result = Mock.saveQuotePolicy({approvalMarginMinBp:Math.round(marginMin.value * 100)})
+  if (result.code !== 200) { marginError.value = result.msg; return }
+  ElMessage.success('审批策略已保存')
 }
 async function removeTier(index) {
   const coefficient = tiers.value[index]

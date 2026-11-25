@@ -7,7 +7,7 @@
  *  3. 去重键 = 类型 + 线索 + 日期。同一条线索的「首跟超期」一天只提醒一次，
  *     否则用户一刷新就多一条，两天不看就积 50 条同样的消息。
  */
-import { now, operatorNow, staffOf, nextId, isPast, hoursBetween, getConfig } from './engine.js'
+import { now, operatorNow, staffOf, isPast, hoursBetween, getConfig } from './engine.js'
 import { leads, messages } from './data.js'
 import { statusLabel, STAFF } from './constants.js'
 
@@ -23,6 +23,7 @@ export const MSG_TYPE = {
   NEXT_DUE: { key: 'NEXT_DUE', label: '跟进到期', tone: 'warning' },
   STALE: { key: 'STALE', label: '长期无更新', tone: 'info' },
   RETURNED: { key: 'RETURNED', label: '退回/重新分配', tone: 'warning' },
+  QUOTE_APPROVAL: { key:'QUOTE_APPROVAL', label:'报价审批', tone:'primary' },
   RESULT: { key: 'RESULT', label: '转商机/关闭结果', tone: 'success' },
 }
 
@@ -37,18 +38,20 @@ export function pushMsg(userIds, t, opt = {}) {
   if (getConfig().channels?.system === false) return
   const ids = Array.isArray(userIds) ? userIds : [userIds]
   const dedup = opt.dedup !== false
-  const key = `${t.key}:${opt.leadId || ''}:${today()}`
+  const key = `${t.key}:${opt.dedupKey || opt.leadId || ''}:${today()}`
   const t0 = now()
+  let messageId = messages.reduce((max, msg) => Math.max(max, Number(msg.msg_id) || 0), 0)
 
   ids.filter(Boolean).forEach((uid) => {
     if (dedup && messages.some((m) => Number(m.user_id) === Number(uid) && m.dedupKey === key)) return
     messages.unshift({
-      msg_id: nextId(),
+      msg_id: ++messageId,
       user_id: Number(uid),
       type: t.key,
       typeLabel: t.label,
       tone: t.tone,
       lead_id: opt.leadId || null,
+      ...(opt.quoteRef && {quoteRef:opt.quoteRef}),
       leadCode: opt.leadId ? 'LD' + opt.leadId : '',
       title: opt.title || t.label,
       content: opt.content || '',
@@ -204,7 +207,7 @@ export function listMessages(q) {
 }
 
 export function readMessage(msgId) {
-  const m = messages.find((x) => Number(x.msg_id) === Number(msgId))
+  const m = messages.find((x) => Number(x.msg_id) === Number(msgId) && Number(x.user_id) === Number(operatorNow().userId))
   if (!m) return { code: 500, msg: '消息不存在' }
   m.read = 1
   return { code: 200, msg: '已读' }
