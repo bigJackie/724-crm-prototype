@@ -258,6 +258,9 @@ export const labelOf = (list, value) => {
   return hit ? hit.label : ''
 }
 
+export const QUOTE_REVIEWER_ROLE = 'BUSINESS_CONTROL'
+export const DEMO_QUOTE_REVIEWER = { userId: 1090, name: '经管演示账号', dept: '经管', role: QUOTE_REVIEWER_ROLE, region: '—', mobile: '', quoteApproverSeed: true }
+
 /** 人员静态表：当前每角色保留一个演示账号，旧人员仅用于历史引用解析 */
 export const STAFF = [
   { userId: 1001, name: '贝佳俊', dept: '市场品牌部', role: 'MARKET_ADMIN', region: '北京', mobile: '13800001001' },
@@ -273,6 +276,7 @@ export const STAFF = [
   { userId: 1011, name: '周涛', dept: '销售部', role: 'ASSISTANT', region: '深圳', mobile: '13800001011' },
   { userId: 1012, name: '郑工', dept: '技术服务部', role: 'ENGINEER', region: '北京', mobile: '13800001012' },
   { userId: 1013, name: '吴工', dept: '技术服务部', role: 'ENGINEER', region: '深圳', mobile: '13800001013' },
+  { ...DEMO_QUOTE_REVIEWER },
 ]
 
 /* 角色名一律照抄需求文档 5.9 的岗位表，不自创叫法 ——
@@ -288,6 +292,7 @@ export const ROLE_LABEL = {
   SALES_DIRECTOR: '销售负责人',
   SALES: '销售人员',
   BIZ_MANAGER: '商务',
+  [QUOTE_REVIEWER_ROLE]: '经管',
   ENGINEER: '工程师',
   BOSS: '管理层',
   ASSISTANT: '销售助理',
@@ -302,6 +307,7 @@ export const SCOPE_TEXT = {
   SALES: '只看本人名下',
   SALES_DIRECTOR: '全部',
   BIZ_MANAGER: '全部',
+  [QUOTE_REVIEWER_ROLE]: '本人审批单据',
   BOSS: '全部',
   SUPER_ADMIN: '全部',
   ENGINEER: '只看本人名下',

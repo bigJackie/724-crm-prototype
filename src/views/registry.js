@@ -1,3 +1,4 @@
+import ApprovalProgress from './ApprovalProgress.vue'
 /* 视图注册表 —— key 与 menu.js 里 tab 的 view 字段一致。
  *
  * 未登记的 view 自动回落 Placeholder，所以 P2 页面（日志/进线）不用写文件，
@@ -46,6 +47,7 @@ export default {
   OpportunityList,
   OpportunityDetail,
   QuoteList,
+  ApprovalProgress,
   QuoteEdit,
   QuotePreview,
   QuoteRateMatrix,

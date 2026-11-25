@@ -8,7 +8,7 @@
           <el-button v-if="draft" @click="emit('back')">返回编辑</el-button>
           <template v-else>
             <el-button @click="goList">返回列表</el-button><el-button v-if="editable" @click="goDoc">编辑</el-button>
-            <el-button v-if="q.status==='DRAFT' && !q.commercialLocked && !q.requiresOpportunitySetup && !q.isHistorical && can('quote.issue')" type="primary" @click="issue">发出报价</el-button>
+            <el-button v-if="q.status==='DRAFT' && !q.commercialLocked && !q.requiresOpportunitySetup && !q.isHistorical && (!q.approval || q.approval.canIssue) && can('quote.issue')" type="primary" @click="issue">发出报价</el-button>
             <el-button v-if="canRestore" @click="reviseFromHistory">从历史版创建新修订</el-button><el-button v-if="canReprice" @click="reviseFromHistory">按最新配置生成修订</el-button>
             <el-button type="primary" :icon="Printer" @click="doPrint">打印 / 导出 PDF</el-button><el-button v-if="versions.length>1" @click="openCompare">版本对比</el-button>
             <div class="version-picker"><span>版本</span><el-select :model-value="q.revisionRef" aria-label="选择报价版本" popper-class="quote-version-dropdown" @change="openVersion"><el-option v-for="version in versions" :key="version.revisionId" :value="version.revisionRef" :label="`v${version.revisionNo} · ${enums.statuses?.find(s=>s.value===version.status)?.label || version.status}`"/></el-select></div>
@@ -16,12 +16,52 @@
         </div>
       </div>
       <el-alert v-if="q.opportunityChanges" :title="opportunityChangesText" type="warning" :closable="false" class="no-print mb12"/>
-      <el-alert v-if="q.isHistorical" type="warning" :closable="false" class="no-print mb12" :title="`v${q.revisionNo} 历史版本，只读；内容与金额已定格。`"/><div class="preview-toolbar no-print" data-guide="preview-bar">
-        <div class="preview-metric metric-status"><span v-if="draft">未保存预览</span><template v-else><span class="metric-label">单据状态</span><QuoteStatusTag :status="q.status" :label="statusLabel"/></template></div>
-        <div class="preview-metric metric-total"><span class="metric-label">含税合计</span><strong>{{ fenToYuanText(q.amountInclTaxFen) }}</strong></div>
-        <div class="preview-metric metric-tax"><span class="metric-label">价税分离</span><span>未税 <b>{{ fenToYuanText(q.amountExclTaxFen) }}</b></span><span>税额 <b>{{ fenToYuanText(q.taxFen) }}</b></span></div>
-        <div class="preview-metric metric-time"><span class="metric-label">取价时点</span><time>{{ priceAsOf }}</time></div>
-      </div><div class="attachment-toolbar no-print"><el-checkbox v-model="withAttach">打印含附页（{{ isMaint?'SLA + ':'' }}验机标准）</el-checkbox></div>
+      <el-alert v-if="q.isHistorical" type="warning" :closable="false" class="no-print mb12" :title="`v${q.revisionNo} 历史版本，只读；内容与金额已定格。`"/>
+      <QuoteApproval :quote="draft ? null : q" show-submit @changed="afterApprovalChange">
+        <template #status>
+          <el-tag v-if="draft" size="small" type="info">未保存预览</el-tag>
+          <QuoteStatusTag v-else :status="q.status" :label="statusLabel" title="单据状态"/>
+        </template>
+        <template #default="{ margin, costsByLine }">
+          <section class="pricing-basis" data-guide="preview-bar">
+            <header class="pricing-basis__header">
+              <h3>价格依据</h3>
+              <span class="pricing-basis__meta">整单最小折扣 <b>{{ q.minCoefficientBp == null ? '—' : `${q.minCoefficientBp / 100}% · 第 ${q.minCoefficientLineNo || '—'} 行` }}</b></span>
+            </header>
+            <QuoteMargin :margin="margin" class="pricing-basis__margin" />
+            <el-table highlight-current-row row-key="lineNo" :data="lines" :max-height="260" size="small">
+              <el-table-column prop="lineNo" label="行" width="40"/>
+              <el-table-column prop="modelCode" label="型号" min-width="62"/>
+              <el-table-column prop="quantity" label="数量" width="54" align="right"/>
+              <el-table-column v-if="!isMaint" label="服务工单 / SN" min-width="96" show-overflow-tooltip>
+                <template #default="{row}">{{ row.workOrderNo || '—' }}<div v-if="row.serialNo" class="muted">{{ row.serialNo }}</div></template>
+              </el-table-column>
+              <el-table-column label="标准价 / 折扣" min-width="96" align="right">
+                <template #default="{row}"><div>{{ fenToYuanText(row.unitPriceStdFen) }}</div><div class="muted">{{ row.coefficient }}%</div></template>
+              </el-table-column>
+              <el-table-column label="行金额（含税）" min-width="124" align="right">
+                <template #default="{row}"><b>{{ fenToYuanText(row.lineAmountFen) }}</b><div class="muted">未税 {{ fenToYuanText(row.amountExclTaxFen) }}</div><div class="muted">税 {{ fenToYuanText(row.taxFen) }}</div></template>
+              </el-table-column>
+              <el-table-column v-if="costsByLine.size" label="未税成本" min-width="100" align="right">
+                <template #default="{row, $index}">
+                  <span :title="`单位成本 ${fenToYuanText(costsByLine.get(row.lineNo || $index + 1)?.unitCostFen)}`">{{ fenToYuanText(costsByLine.get(row.lineNo || $index + 1)?.totalCostFen) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column :label="isMaint ? '适用费率 / 价格来源' : '报价代码 / 价格来源'" min-width="128">
+                <template #default="{row}">
+                  <span v-if="isMaint">{{ row.rateText || row.priceSourceType || '—' }}</span>
+                  <span v-else class="pricing-basis__code">{{ row.repairCode || '—' }}</span>
+                  <div v-if="row.priceSourceRefId != null || row.priceAsOfAt" class="muted">
+                    <span v-if="row.priceSourceRefId != null">来源 #{{ row.priceSourceRefId }}</span><span v-if="row.priceSourceRefId != null && row.priceAsOfAt"> · </span><time v-if="row.priceAsOfAt">{{ row.priceAsOfAt }}</time>
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column v-if="hasDiscountReason" prop="discountReason" label="议价理由" min-width="95" show-overflow-tooltip/>
+            </el-table>
+          </section>
+        </template>
+      </QuoteApproval>
+      <div class="attachment-toolbar no-print"><el-checkbox v-model="withAttach">打印含附页（{{ isMaint?'SLA + ':'' }}验机标准）</el-checkbox></div>
       <div class="paper-label no-print">客户页</div>
       <div class="sheet-scroll"><div class="sh-root sh-print-area">
         <div class="sh-paper" data-guide="preview-paper">
@@ -42,11 +82,6 @@
 
         </div>
       </div></div>
-      <div class="no-print mt16"><div class="paper-label" title="仅供内部查看，不随报价单打印">内部价格依据</div>
-        <el-card shadow="never" class="basis-card"><template #header><b>标准单价 · 折扣 · 金额</b></template><div class="basis-summary"><div>折扣前标准合计<b>{{ fenToYuanText(q.standardAmountTotalFen) }}</b></div><div>整单最小折扣<b>{{ q.minCoefficientBp==null?'—':q.minCoefficientBp/100+'%' }} · 第 {{ q.minCoefficientLineNo || '—' }} 行</b></div><div>含税合计<b>{{ fenToYuanText(q.amountInclTaxFen) }}</b></div><div>取价时点<b>{{ priceAsOf }}</b></div></div>
-        <el-table highlight-current-row row-key="lineNo" :data="lines" size="small"><el-table-column prop="lineNo" label="行" width="48"/><el-table-column prop="modelCode" label="型号" width="85"/><el-table-column v-if="!isMaint" label="服务工单 / SN" min-width="165" show-overflow-tooltip><template #default="{row}">{{ row.workOrderNo || '—' }}<div v-if="row.serialNo" class="muted">{{ row.serialNo }}</div></template></el-table-column><el-table-column label="标准单价" min-width="110"><template #default="{row}">{{ fenToYuanText(row.unitPriceStdFen) }}</template></el-table-column><el-table-column label="折扣" width="68"><template #default="{row}">{{ row.coefficient }}%</template></el-table-column><el-table-column label="行金额" min-width="110"><template #default="{row}">{{ fenToYuanText(row.lineAmountFen) }}</template></el-table-column><el-table-column label="适用费率 / 价格来源" min-width="190"><template #default="{row}">{{ row.rateText || row.priceSourceType }}<div class="muted">来源 #{{ row.priceSourceRefId }} · {{ row.priceAsOfAt }}</div></template></el-table-column><el-table-column prop="discountReason" label="议价理由" min-width="120" show-overflow-tooltip/></el-table>
-        </el-card>
-      </div>
       <el-dialog append-to-body v-model="comparison.visible" title="修订版本对比" width="min(1040px,94vw)" class="no-print">
         <div class="compare-selectors" title="按已保存明细的行号对比；草稿附页使用当前配置"><el-select v-model="comparison.fromRef" aria-label="对比原版本" @change="loadComparison"><el-option v-for="version in versions" :key="version.revisionRef" :label="`v${version.revisionNo}`" :value="version.revisionRef" :disabled="version.revisionRef===comparison.toRef"/></el-select><span>对比</span><el-select v-model="comparison.toRef" aria-label="对比目标版本" @change="loadComparison"><el-option v-for="version in versions" :key="version.revisionRef" :label="`v${version.revisionNo}`" :value="version.revisionRef" :disabled="version.revisionRef===comparison.fromRef"/></el-select><span class="muted">{{ comparison.rows.length }} 处变化</span></div>
         <el-alert v-if="comparison.error" :title="comparison.error" type="error" :closable="false"/>
@@ -69,17 +104,20 @@
 </template>
 <script setup>
 import '@/styles/quote-sheet.css'
-import {computed,reactive,onMounted,onBeforeUnmount,ref} from 'vue'
+import {computed,nextTick,reactive,onMounted,onBeforeUnmount,ref} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {Printer} from '@element-plus/icons-vue'
 import Mock from '@/mock'
+import QuoteApproval from './components/QuoteApproval.vue'
+import QuoteMargin from './components/QuoteMargin.vue'
 import {canCap} from '@/permissions'
 import {fenToYuanText} from '@/quote-display'
 import {inspectionTemplate} from '@/lib/quote/templates'
 import {groupRepairQuoteLines} from '@/lib/quote/repair-lines'
 import {showQuoteIssueProblems} from '@/lib/quote/issue-feedback'
 import QuoteStatusTag from './components/QuoteStatusTag.vue'
+import { QUOTE_REVIEWER_ROLE } from '@/mock/constants.js'
 const props = defineProps({draft:Object})
 const emit = defineEmits(['back'])
 const versions=ref([])
@@ -90,15 +128,16 @@ function secondaryChanges(row){const visible=new Set(visibleChanges(row).map(cha
 function compareVersionLabel(ref){return '版本 '+(ref.split('~')[1]||'-')}
 function loadComparison(){const result=Mock.compareQuoteVersions({fromRef:comparison.fromRef,toRef:comparison.toRef});comparison.rows=(result.data?.groups||[]).map(row=>({...row,expanded:false}));comparison.error=result.code===200?'':result.msg;comparison.page=1}
 function openCompare(){comparison.toRef=q.value.revisionRef;comparison.fromRef=(versions.value.find(version=>version.revisionNo<q.value.revisionNo)||versions.value.find(version=>version.revisionRef!==q.value.revisionRef))?.revisionRef||'';comparison.visible=true;loadComparison()}
-const route=useRoute(),router=useRouter(),savedQuote=ref(null),loadError=ref(null),enums=ref({}),withAttach=ref(true),basisOpen=ref([])
+const route=useRoute(),router=useRouter(),savedQuote=ref(null),loadError=ref(null),enums=ref({}),withAttach=ref(true)
 const q=computed(()=>props.draft || savedQuote.value)
 const role=Mock.crmMe().data?.role,can=cap=>canCap(role,cap)
-const editable=computed(()=>!q.value?.commercialLocked && !q.value?.isHistorical && q.value?.status==='DRAFT' && !q.value?.restoredFromRevision && can('quote.edit'))
+const isApprovalReviewer=role===QUOTE_REVIEWER_ROLE
+const editable=computed(()=>!q.value?.commercialLocked && !q.value?.isHistorical && q.value?.status==='DRAFT' && !['REVIEW','ESCALATED'].includes(q.value?.approval?.status) && !q.value?.restoredFromRevision && can('quote.edit'))
 const lines=computed(()=>q.value?.lines||[]),isMaint=computed(()=>q.value?.quoteType==='MAINT')
+const hasDiscountReason=computed(()=>lines.value.some(line=>line.discountReason))
 const customerLines = computed(() => isMaint.value ? lines.value : groupRepairQuoteLines(lines.value, q.value?.taxRateBp ?? 600))
 const docTitle=computed(()=>isMaint.value?'安芯724维保服务方案报价单':'安芯724维修服务报价单')
 const statusLabel=computed(()=>enums.value.statuses?.find(s=>s.value===q.value?.status)?.label || q.value?.status)
-const priceAsOf=computed(()=>lines.value.map(l=>l.pricedAt || l.priceAsOfAt).filter(Boolean).sort().at(-1)||'—')
 const rateText=computed(()=>q.value?.taxRatesBp?.length>1?'多税率':Number(q.value?.taxRatesBp?.[0] ?? q.value?.taxRateBp ?? 600)/100+'%')
 const supplier=computed(()=>q.value?.companySnapshot || enums.value.companies?.list.find(c=>c.id===q.value?.companyId) || {name_cn:'服务主体待配置'})
 const appendixData=computed(()=>q.value?.appendixSnapshot||enums.value)
@@ -116,6 +155,12 @@ const columnWidth=(column,cols)=>parseFloat(column.width)/cols.reduce((sum,c)=>s
 function openVersion(ref){router.push(`/quote/${ref}/preview`)}
 function cell(line,key){if(key==='taxRateBp')return Number(line.taxRateBp??q.value?.taxRateBp??600)/100+'%';if(['unitPriceFinalFen','lineAmountFen'].includes(key))return fenToYuanText(line[key]).replace(/^¥/,'');if(key==='repairLeadtime')return line[key]?line[key]+' 天':'—';if(key==='modelName')return line.modelName||line.modelCode||'—';return line[key]||'—'}
 function load(){const r=Mock.getQuote(String(route.params.id));if(r.code!==200){loadError.value={code:r.code,msg:r.msg};return}savedQuote.value=r.data;versions.value=Mock.listQuoteVersions(q.value.quoteNo).rows||[];loadError.value=null}
+function afterApprovalChange(updated) {
+  if (Mock.getQuote(updated.revisionRef).code===403) {
+    return router.replace({path:'/workbench',query:{tab:'approvals',scope:'handled',quote:updated.revisionRef}})
+  }
+  load()
+}
 function doPrint(){const r=Mock.addQuoteExportLog(q.value.revisionRef || q.value.quoteNo);if(r.code!==200)return ElMessage.error(r.msg);window.print()}
 const canReprice = computed(() => q.value?.opportunityId && !q.value.isHistorical && !q.value.commercialLocked && !q.value.requiresOpportunitySetup && can('quote.revise')
   && (['ISSUED','ACCEPTED','REJECTED','EXPIRED','VOID'].includes(q.value.status)
@@ -151,29 +196,31 @@ async function reviseFromHistory() {
   } catch { /* 取消 */ }
 }
 async function issue(){
+  const quoteVersion = q.value.rowVersion
   const ref=q.value.revisionRef || q.value.quoteNo
   const validation=Mock.validateQuoteIssue(ref)
   if(validation.code!==200)return showQuoteIssueProblems(validation.issues || [{msg:validation.msg}])
   try{await ElMessageBox.confirm('发出后本版报价金额和附页冻结，确认发出？','发出报价',{type:'warning',confirmButtonText:'确认发出',cancelButtonText:'取消'})}catch{return}
-  const result=Mock.issueQuote(ref)
+  const result=Mock.issueQuote(ref, { rowVersion: quoteVersion })
   if(result.code!==200)return showQuoteIssueProblems(result.issues || [{msg:result.msg}])
   ElMessage.success(result.msg)
   load()
 }
-function goList(){router.push('/quotes')}
+function goList(){router.push(isApprovalReviewer ? {path:'/workbench',query:{tab:'approvals',scope:'pending'}} : '/quotes')}
 function goDoc(){router.push(`/quote/${q.value?.revisionRef || route.params.id}`)}
 onMounted(()=>{
   enums.value=Mock.quoteEnums().data||{}
   if (!props.draft) {
     load()
+    if (route.query.section==='approval') nextTick(()=>document.getElementById('quote-approval')?.scrollIntoView({block:'nearest'}))
     document.body.classList.add('quote-preview-mode')
   }
 })
 onBeforeUnmount(()=>{if (!props.draft) document.body.classList.remove('quote-preview-mode')})
 </script>
 <style scoped>
-.page-head h2{margin:0;font-size:22px}.page-head p{margin:5px 0 0;color:var(--c-muted);font-size:13px}.preview-actions{display:flex;gap:8px;flex-wrap:wrap}.preview-actions :deep(.el-button+.el-button){margin-left:0}.preview-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--c-card);border-radius:var(--c-radius);padding:14px 18px;font-size:12px;margin-bottom:20px}.separator{color:var(--c-line)}.attach-check{margin-left:auto}.paper-label{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--c-muted);margin:12px 0}.sheet-scroll{overflow-x:auto;padding-bottom:4px}.sh-paper{box-sizing:border-box}.sh-t td{white-space:pre-wrap;overflow-wrap:anywhere}.appendix-section{break-inside:avoid;margin-top:16px}.appendix-notice{padding:8px;background:#fff7e8;color:#855b14;font-size:12px}.basis-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;padding:18px;font-size:12px;color:var(--c-muted)}.basis-summary b{display:block;color:var(--c-ink);font-size:15px;margin-top:8px}
-@media(max-width:700px){.basis-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.page-head h2{margin:0;font-size:22px}.page-head p{margin:5px 0 0;color:var(--c-muted);font-size:13px}.preview-actions{display:flex;gap:8px;flex-wrap:wrap}.preview-actions :deep(.el-button+.el-button){margin-left:0}.paper-label{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--c-muted);margin:12px 0}.sheet-scroll{overflow-x:auto;padding-bottom:4px}.sh-paper{box-sizing:border-box}.sh-t td{white-space:pre-wrap;overflow-wrap:anywhere}.appendix-section{break-inside:avoid;margin-top:16px}.appendix-notice{padding:8px;background:#fff7e8;color:#855b14;font-size:12px}
+
 </style>
 <style>
 @media print {
@@ -191,9 +238,16 @@ onBeforeUnmount(()=>{if (!props.draft) document.body.classList.remove('quote-pre
 }
 </style>
 <style scoped>
-.preview-toolbar{display:grid;align-items:stretch;grid-template-columns:.75fr 1fr 1.3fr 1.15fr;gap:12px;padding:0;background:transparent;border-radius:0;margin-bottom:4px}.preview-metric{display:flex;flex-direction:column;justify-content:flex-start;gap:8px;border-radius:16px;padding:16px 18px;min-width:0;border:1px solid transparent}.preview-metric .metric-label{font-size:11px;font-weight:500;letter-spacing:.03em;opacity:.8}.preview-metric strong{font-size:22px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.metric-status{background:#eef1f6;border-color:#e2e7ef;color:#596b84;align-items:flex-start}.metric-total{background:#edf4ff;border-color:#d9e6fc;color:#2563a9}.metric-tax{background:#eaf7f4;border-color:#d0eae2;color:#207666;font-size:12px}.metric-time{background:#fff6e6;border-color:#f0e0bd;color:#9c6d24;font-size:13px}.metric-time time{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.version-picker{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--c-muted)}.version-picker :deep(.el-select){width:144px}.attachment-toolbar{display:flex;justify-content:flex-end;margin:6px 0}.quote-logo{display:block;width:145px;height:auto;max-height:32px;object-fit:contain;object-position:left center}.basis-card{border-radius:18px;overflow:hidden;border:1px solid #dce6f4;background:#fff}.basis-card :deep(.el-card__header){background:#f0f5fc;border-bottom:1px solid #dce6f4;padding:16px 20px;color:#355778}.basis-summary{padding:4px 0 20px}.basis-summary>div{padding:12px;border-radius:10px;background:#f7f9fc}.basis-summary>div:nth-child(2){background:#fff7e8}.basis-summary>div:nth-child(3){background:#edf5ff}
-@media(max-width:900px){.preview-toolbar{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:500px){.preview-metric{padding:12px}.preview-metric strong{font-size:18px}.version-picker :deep(.el-select){width:130px}}
+.pricing-basis{margin-top:14px;padding-top:12px;border-top:1px solid var(--c-line)}
+@media(min-width:1200px){.quote-preview:has(.quote-approval-records.is-expanded) .pricing-basis{padding-right:218px}}
+.pricing-basis__header{display:flex;align-items:baseline;flex-wrap:wrap;gap:5px 14px;margin-bottom:6px}
+.pricing-basis h3{margin:0;font-size:14px}
+.pricing-basis__meta{color:var(--c-muted);font-size:12px;font-variant-numeric:tabular-nums}
+.pricing-basis__meta b{margin-left:3px;color:var(--c-ink)}
+.pricing-basis__margin{margin:10px 0;padding:0;border:0}
+.pricing-basis__code{font-family:var(--c-mono);overflow-wrap:anywhere}
+.version-picker{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--c-muted)}.version-picker :deep(.el-select){width:144px}.attachment-toolbar{display:flex;justify-content:flex-end;margin:6px 0}.quote-logo{display:block;width:145px;height:auto;max-height:32px;object-fit:contain;object-position:left center}
+@media(max-width:500px){.version-picker :deep(.el-select){width:130px}}
 </style>
 <style>
 .quote-version-dropdown .el-select-dropdown__wrap{max-height:114px!important}

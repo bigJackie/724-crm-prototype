@@ -187,6 +187,8 @@ const CHANGELOG_SEEN_KEY = 'crm-changelog-seen'
 /* 身份版本号：Mock 层的当前身份不是响应式数据，换人不改 URL 时组件不会重建。
    把它拼进 router-view 的 key（见模板）并暴露给子组件当响应式依赖。 */
 const roleEpoch = ref(0)
+const approvalInboxEpoch = ref(0)
+provide('approvalInboxEpoch',approvalInboxEpoch)
 const conflictDialogOpen = ref(false)
 const syncStatus = ref(typeof window !== 'undefined' ? (window.__crmSyncStatus || 'connecting') : 'connecting')
 const syncLabel = computed(() => ({ connecting: '云端连接中', online: '已同步', saving: '正在同步', offline: '离线 · 本地可用', conflict: '同步冲突 · 点击处理', local: '本地模式' }[syncStatus.value] || '本地可用'))
@@ -216,6 +218,12 @@ function openMsgItem(m) {
     Mock.readMessage(m.msg_id)
     m.read = 1
     refreshUnread()
+  }
+  if (m.quoteRef) {
+    msgVisible.value = false
+    const quote = Mock.getQuote(m.quoteRef)
+    return router.push(quote.code===200 ? {name:'quote-preview',params:{id:m.quoteRef},query:{section:'approval'}}
+      : {path:'/workbench',query:{tab:'approvals',scope:'handled'}})
   }
   if (m.lead_id) {
     msgVisible.value = false
@@ -299,6 +307,7 @@ function onRoleChange(userId) {
   if (r.code !== 200) return ElMessage.warning(r.msg)
   syncMe()
   roleEpoch.value++
+  refreshUnread()
   ElMessage.success(`已切换为 ${me.value.name}（${roleLabel.value}）`)
   // 让当前模块页重建：同一个 URL 下组件不会重新 mounted，先跳一个空路径再回来
   const cur = route.fullPath
@@ -383,9 +392,17 @@ onMounted(() => {
   refreshUnread()
   maybeOpenChangelog()
   window.addEventListener('crm-remote-change', onRemoteChange)
+  window.addEventListener('storage',onApprovalStorage)
   window.addEventListener('crm-sync-status', onSyncStatus)
 })
 
+function onApprovalStorage(event) {
+  if (!event.newValue || !Mock.reloadApprovalInbox(event.key)) return
+  approvalInboxEpoch.value++
+  refreshUnread()
+  if (msgVisible.value) msgList.value = Mock.listMessages({pageSize:50}).rows || []
+}
+onBeforeUnmount(()=>window.removeEventListener('storage',onApprovalStorage))
 function onRemoteChange() {
   roleEpoch.value++
   staff.value = Mock.listStaff()

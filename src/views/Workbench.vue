@@ -19,8 +19,20 @@
       </div>
     </div>
 
+    <el-card v-if="data.panel==='quote-review'" shadow="never" class="mb12 review-card">
+      <div class="review-card__row">
+        <div><b>待我审批</b><div class="muted">报价经管首审</div></div>
+        <div class="review-card__count">{{ approvalCount }}</div>
+        <el-button type="primary" @click="go('/workbench',{tab:'approvals',scope:'pending'})">进入审批进度</el-button>
+      </div>
+      <el-empty v-if="!approvalCount" description="当前没有待审批的报价" :image-size="70" />
+    </el-card>
+    <el-card v-else-if="approvalCount && data.panel!=='lead'" shadow="never" class="mb12">
+      <el-button link type="primary" @click="go('/workbench',{tab:'approvals',scope:'pending'})">待我审批 · {{ approvalCount }}</el-button>
+    </el-card>
+
     <!-- ============ 线索跟进面板 / 经营报表页 ============ -->
-    <template v-if="data.panel !== 'biz-placeholder' && data.panel !== 'eng-placeholder'">
+    <template v-if="['lead','report'].includes(data.panel)">
       <!-- 4 个指标：原文口径，点击直达对应列表 -->
       <div class="kpis">
         <div
@@ -50,12 +62,12 @@
             <template #header>
               <div class="card-head">
                 <span class="card-head__title">待我处理</span>
-                <span class="muted">{{ data.todos.length ? '按紧急程度排序' : '' }}</span>
+                <span class="muted">{{ todos.length ? '按紧急程度排序' : '' }}</span>
               </div>
             </template>
-            <el-empty v-if="!data.todos.length" description="当前没有待办，可以安心跟进客户" :image-size="70" />
+            <el-empty v-if="!todos.length" description="当前没有待办，可以安心跟进客户" :image-size="70" />
             <div v-else class="todos" data-guide="todos">
-              <div v-for="t in data.todos" :key="t.key" class="todo" @click="go(t.to, t.query)">
+              <div v-for="t in todos" :key="t.key" class="todo" @click="go(t.to, t.query)">
                 <span class="todo__dot" :class="'todo__dot--' + toneOf(t.count)"></span>
                 <div class="todo__main">
                   <div class="todo__label">
@@ -122,7 +134,7 @@
     </template>
 
     <!-- ============ 商务 / 工程师：本期不做内容 ============ -->
-    <el-card v-else shadow="never">
+    <el-card v-else-if="data.placeholder" shadow="never">
       <el-result icon="info" :title="data.placeholder.title + '（本期未接入）'" :sub-title="data.placeholder.need + ' 不在本系统内'">
         <template #extra>
 
@@ -143,7 +155,7 @@
  * 这里不写任何统计逻辑：所有数字来自 mock/workbench.js，
  * 那个文件又复用 report.js 的判定函数，保证工作台与报表口径一致。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   ArrowRight, Plus, Bell, Phone, Trophy, Document, Star, TrendCharts, DataLine,
@@ -153,6 +165,13 @@ import { ROLE_LABEL, STATUS_MAP } from '@/mock/constants.js'
 
 const router = useRouter()
 const data = ref(null)
+const approvalCount = ref(0)
+const todos = computed(()=>[
+  ...(approvalCount.value ? [{key:'quote-approval',label:'待我审批',count:approvalCount.value,to:'/workbench',query:{tab:'approvals',scope:'pending'}}] : []),
+  ...(data.value?.todos || []),
+])
+const reloadApprovals=()=>{approvalCount.value=Mock.listQuoteApprovals().total || 0}
+watch(inject('approvalInboxEpoch',ref(0)),reloadApprovals)
 
 const ICONS = { Bell, Phone, Plus, Trophy, Document, Star, TrendCharts, DataLine }
 
@@ -181,10 +200,15 @@ function openLead(row) {
 onMounted(() => {
   const r = Mock.workbench()
   data.value = r.data
+  reloadApprovals()
 })
 </script>
 
 <style scoped>
+.review-card__row{display:flex;align-items:center;gap:18px}
+.review-card__row b{font-size:16px}
+.review-card__count{margin-left:auto;font-size:32px;font-weight:650;font-variant-numeric:tabular-nums;color:var(--el-color-primary)}
+@media(max-width:600px){.review-card__row{flex-wrap:wrap}.review-card__count{margin-left:0}.review-card__row .el-button{width:100%}}
 .scope-pill {
   display: inline-block;
   margin-left: 8px;

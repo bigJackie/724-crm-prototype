@@ -9,6 +9,7 @@
  *     只跳页面不带筛选，等于点了个寂寞。
  */
 import { now, operatorNow, staffOf } from './engine.js'
+import { QUOTE_REVIEWER_ROLE, SCOPE_TEXT } from './constants.js'
 import { leads, opportunities } from './data.js'
 import { isValidOpportunity } from './report.js'
 
@@ -102,6 +103,7 @@ export function panelOf(me) {
   if (!me) return 'lead'
   if (me.role === 'BOSS') return 'report'
   if (me.role === 'BIZ_MANAGER') return 'biz-placeholder'
+  if (me.role === QUOTE_REVIEWER_ROLE) return 'quote-review'
   if (me.role === 'ENGINEER') return 'eng-placeholder'
   if (me.role === 'SUPER_ADMIN') return 'lead' // 原文未定义；暂按全量线索面板，待 PM/业务确认
   return 'lead'
@@ -316,18 +318,18 @@ function placeholderPanel(me) {
   const isBiz = me.role === 'BIZ_MANAGER'
   return {
     panel: isBiz ? 'biz-placeholder' : 'eng-placeholder',
-    scopeText: '本期未接入',
+    scopeText: isBiz ? '报价与客户' : '本期未接入',
     metrics: [],
     todos: [],
     recent: [],
     placeholder: {
-      title: isBiz ? '商务面板' : '工程师面板',
+      title: isBiz ? '商务工作台 · 合同与回款' : '工程师面板',
       need: isBiz ? '合同、回款、续约数据' : '工单、待上传报告数据',
       source: isBiz ? 'CRM 目前只有转客户时写入的客户档案，没有合同与回款表' : '工单与报告在 Case / K2 系统，不在 CRM 内',
       suggest: isBiz
-        ? '下一步可对接合同与回款模块；当前商务可在「线索管理 → 线索池」查看已完成线索的转客户结果。'
+        ? '合同与回款尚未接入；当前商务可在「报价单」处理报价，在「报价配置」查看价格依据。'
         : '工程师的日常在 Case 系统里，CRM 不承载工单。当前可查看被指派给你的待跟进客户。',
-      fallback: isBiz ? { label: '去看已完成线索', to: '/lead', query: { tab: 'pool', status: 'COMPLETED' } } : { label: '去看我的线索', to: '/assign', query: { tab: 'my' } },
+      fallback: isBiz ? { label: '打开报价单', to: '/quotes' } : { label: '去看我的线索', to: '/assign', query: { tab: 'my' } },
     },
   }
 }
@@ -339,6 +341,7 @@ export function workbench() {
   let body
   if (panel === 'report') body = reportPanel(me)
   else if (panel === 'lead') body = leadPanel(me)
+  else if (panel === 'quote-review') body = {scopeText:SCOPE_TEXT[me.role]}
   else body = placeholderPanel(me)
 
   return {

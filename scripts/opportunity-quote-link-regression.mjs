@@ -8,6 +8,24 @@ globalThis.window = {localStorage:{getItem:key=>memory.get(key)??null,setItem:(k
 const {default:Mock} = await import('../src/mock/index.js')
 const {setCurrentUserId:as} = await import('../src/mock/engine.js')
 const ok = result => { assert.equal(result.code,200,result.msg); return result.data }
+function approveAndIssue(ref) {
+  const submitter = Mock.crmMe().data.userId
+  const quote = ok(Mock.getQuote(ref))
+  let reviewed = ok(Mock.submitQuoteApproval(ref, { rowVersion: quote.rowVersion }))
+  try {
+    as(Mock.listStaff().find(person => person.role === 'BUSINESS_CONTROL').userId)
+    reviewed = ok(Mock.getQuote(ref))
+    if (reviewed.approval.canEscalate) {
+      reviewed = ok(Mock.updateQuoteApproval(ref, { rowVersion: reviewed.rowVersion, action: 'escalate', assigneeId:submitter===1004 ? 1009 : 1004 }))
+      as(submitter === 1004 ? 1009 : 1004)
+    }
+    ok(Mock.updateQuoteApproval(ref, { rowVersion: reviewed.rowVersion, action: 'approve' }))
+  } finally {
+    as(submitter)
+  }
+  ok(Mock.issueQuote(ref))
+  return ok(Mock.getQuote(ref))
+}
 const storage = () => memory.get('crm-mock:v'+Mock.storageVersion+':crm')
 const save = fields => ok(Mock.saveOpportunity(fields)).opp
 const detail = id => ok(Mock.getOpportunity(id)).opp
@@ -74,7 +92,7 @@ check('同一工单数量为 1，后端覆盖报价代码和 SN，缺项或超�
   assert.notEqual(Mock.issueQuote(quote.revisionRef).code,200)
   quote=ok(saveQuote({...quote,lines:[quote.lines[0],line(4,{repairCode:'AXNV-H-SXMS-0001'})]}))
   assert.equal(quote.opportunityChanges,null)
-  ok(Mock.issueQuote(quote.revisionRef))
+  approveAndIssue(quote.revisionRef)
 })
 check('商机数量增加须确认，已发保留快照，新修订按现行资料补量并只重拆税',()=>{
   as(1005)
@@ -97,7 +115,7 @@ check('商机数量增加须确认，已发保留快照，新修订按现行资�
 })
 check('保留原有登记签约，签署后锁定商机和报价',()=>{
   quote=ok(saveQuote({...quote,lines:[...quote.lines.slice(0,2),line(1,{repairCode:'AXNV-H-SXMS-0001'})]}))
-  ok(Mock.issueQuote(quote.revisionRef));ok(Mock.acceptQuote(quote.revisionRef))
+  approveAndIssue(quote.revisionRef);ok(Mock.acceptQuote(quote.revisionRef))
   opp=detail(opp.oppId)
   opp=ok(Mock.saveOpportunitySigning(opp.oppId,{rowVersion:opp.rowVersion,quote_ref:quote.revisionRef,sign_date:todayStr()})).opp
   assert.equal(opp.status,'WIN')
@@ -230,10 +248,11 @@ check('报价发出一次列出整单及各行错误，失败不新增草稿或�
  assert.notEqual(Mock.issueEditedQuote(input).code,200)
  assert.equal(storage(),before)
  assert.equal(detail(current.oppId).successRate,10)
- const issued=ok(Mock.issueEditedQuote({...input,contactPhone:'',lines:[
+ const saved=ok(Mock.saveQuote({...input,contactPhone:'',lines:[
    line(1,{workOrderNo:order.workOrderNo}),
    line(4,{repairCode:order.repairCode}),
  ]}))
+ const issued=approveAndIssue(saved.revisionRef)
  assert.equal(issued.status,'ISSUED')
  assert.equal(issued.lines[0].serialNo,order.serialNo)
  assert.equal(issued.lines[0].repairCode,order.repairCode)
@@ -298,10 +317,11 @@ check('维修可先无工单发出，签约后批量补录并按签约数量完�
  let current=save({...base,opp_name:'交付补录工单',business_owner_id:1007,products:[{model:'H100',quantity:1},{model:'B300',quantity:1}]})
  const get=()=>ok(Mock.getOpportunityRepairFulfillment(current.oppId))
  assert.equal(get().canManage,false)
- const issued=ok(Mock.issueEditedQuote({opportunityId:current.oppId,quoteType:'REPAIR',quoteOwnerId:1007,lines:[
+ const saved=ok(Mock.saveQuote({opportunityId:current.oppId,quoteType:'REPAIR',quoteOwnerId:1007,lines:[
    line(1,{repairCode:'AXNV-H-SXMS-0001'}),
    line(1,{modelCode:'B300',repairCode:'AXNV-B-SXMS-0001'}),
  ]}))
+ const issued=approveAndIssue(saved.revisionRef)
  assert.ok(issued.lines.every(item=>!item.workOrderNo))
  ok(Mock.acceptQuote(issued.revisionRef))
  current=detail(current.oppId)

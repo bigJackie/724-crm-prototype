@@ -13,24 +13,24 @@
         <div class="filter-end"><span class="muted">共 <b>{{ total }}</b> 张</span></div>
       </div>
       <el-empty v-if="errorMsg" :description="errorMsg"><el-button @click="load">重试</el-button></el-empty>
-      <el-empty v-else-if="!rows.length" :description="emptyText"><el-button v-if="emptyReason==='NO_DATA' && can('quote.create')" class="mt12" type="primary" @click="router.push('/quote/new')">新建第一张报价单</el-button><el-button v-else-if="!emptyReason" class="mt12" @click="resetQuery">清空筛选</el-button></el-empty>
+      <el-empty v-else-if="!rows.length" :description="emptyText"><el-button v-if="isApprovalReviewer" class="mt12" type="primary" @click="goApprovals">去审批进度</el-button><el-button v-else-if="emptyReason==='NO_DATA' && can('quote.create')" class="mt12" type="primary" @click="router.push('/quote/new')">新建第一张报价单</el-button><el-button v-else-if="!emptyReason" class="mt12" @click="resetQuery">清空筛选</el-button></el-empty>
       <el-table v-else highlight-current-row row-key="quoteNo" :data="rows" :max-height="tableHeight" v-loading="loading" data-guide="quote-table">
-        <el-table-column label="报价单号 / 版本" min-width="146"><template #default="{row}"><el-link underline="never" type="primary" class="mono" @click="preview(row)">{{ row.quoteNo }}</el-link> <el-tag size="small" type="info">v{{ row.revisionNo }}</el-tag><div class="table-sub">{{ (row.updateTime || row.createTime || '').slice(0,10) }}</div></template></el-table-column>
+        <el-table-column label="报价单号 / 版本" min-width="140"><template #default="{row}"><el-link underline="never" type="primary" class="mono" @click="preview(row)">{{ row.quoteNo }}</el-link> <el-tag size="small" type="info">v{{ row.revisionNo }}</el-tag><div class="table-sub">{{ (row.updateTime || row.createTime || '').slice(0,10) }}</div></template></el-table-column>
         <el-table-column label="类型" width="60"><template #default="{row}"><el-tag :type="row.quoteType==='MAINT'?'primary':'info'" size="small">{{ enumLabel(enums.quoteTypes,row.quoteType) }}</el-tag></template></el-table-column>
-        <el-table-column label="项目 / 客户" min-width="110" show-overflow-tooltip><template #default="{row}"><b>{{ row.projectName || '—' }}</b><div class="table-sub">{{ row.customerName }}</div></template></el-table-column>
-        <el-table-column label="报价负责人" min-width="76" show-overflow-tooltip><template #default="{row}">{{ row.salesOwnerName }}</template></el-table-column>
-        <el-table-column label="创建人" min-width="76" show-overflow-tooltip><template #default="{row}">{{ row.createByName || '-' }}</template></el-table-column>
-        <el-table-column label="状态" width="90"><template #default="{row}"><QuoteStatusTag :status="row.status" :label="enumLabel(enums.statuses,row.status)"/><div v-if="row.needsPricingRefresh" class="danger-text table-sub">待重新核价</div></template></el-table-column>
-        <el-table-column label="最差行折扣" width="70" align="right"><template #default="{row}"><b>{{ row.minCoefficientBp == null ? '—' : row.minCoefficientBp / 100 + '%' }}</b><div class="table-sub">第 {{ row.minCoefficientLineNo || '—' }} 行</div></template></el-table-column>
-        <el-table-column label="含税合计（元）" min-width="112" show-overflow-tooltip align="right"><template #default="{row}"><b>{{ fenToYuanText(row.amountInclTaxFen) }}</b></template></el-table-column>
-        <el-table-column label="操作" width="176" fixed="right" class-name="quote-action-column"><template #default="{row}"><div class="row-actions"><el-button link type="primary" @click="preview(row)">预览</el-button><el-button v-if="row.status==='DRAFT' && !row.commercialLocked && !row.restoredFromRevision && can('quote.edit')" link type="primary" @click="edit(row)">编辑</el-button><el-dropdown trigger="click"><el-button link type="primary" :icon="MoreFilled" aria-label="更多操作" title="更多操作"/><template #dropdown><el-dropdown-menu>
-          <el-dropdown-item v-if="row.status==='DRAFT' && !row.commercialLocked && !row.requiresOpportunitySetup && can('quote.issue')" @click="issue(row)">发出报价</el-dropdown-item>
+        <el-table-column label="项目 / 客户" min-width="150" show-overflow-tooltip><template #default="{row}"><b>{{ row.projectName || '—' }}</b><div class="table-sub">{{ row.customerName }}</div></template></el-table-column>
+        <el-table-column label="报价负责人" min-width="84" show-overflow-tooltip><template #default="{row}">{{ row.salesOwnerName }}</template></el-table-column>
+        <el-table-column label="创建人" min-width="70" show-overflow-tooltip><template #default="{row}">{{ row.createByName || '-' }}</template></el-table-column>
+        <el-table-column label="状态" width="100"><template #default="{row}"><QuoteStatusTag :status="row.status" :label="enumLabel(enums.statuses,row.status)"/><div v-if="approvalNote(row)" class="table-sub" :class="{'danger-text':['RETURNED','STALE'].includes(row.approval?.status)}">{{ approvalNote(row) }}</div><div v-if="row.needsPricingRefresh" class="danger-text table-sub">待重新核价</div></template></el-table-column>
+        <el-table-column label="最差行折扣" width="66" align="right"><template #default="{row}"><b>{{ row.minCoefficientBp == null ? '—' : row.minCoefficientBp / 100 + '%' }}</b><div class="table-sub">第 {{ row.minCoefficientLineNo || '—' }} 行</div></template></el-table-column>
+        <el-table-column label="含税合计（元）" min-width="108" show-overflow-tooltip align="right"><template #default="{row}"><b>{{ fenToYuanText(row.amountInclTaxFen) }}</b></template></el-table-column>
+        <el-table-column label="操作" width="156" fixed="right" class-name="quote-action-column"><template #default="{row}"><div class="row-actions"><el-button link type="primary" @click="preview(row)">预览</el-button><el-button v-if="row.status==='DRAFT' && !row.commercialLocked && !row.restoredFromRevision && !approvalPending(row) && can('quote.edit')" link type="primary" @click="edit(row)">编辑</el-button><el-dropdown trigger="click"><el-button link type="primary" :icon="MoreFilled" aria-label="更多操作" title="更多操作"/><template #dropdown><el-dropdown-menu>
+          <el-dropdown-item v-if="row.status==='DRAFT' && !row.commercialLocked && !row.requiresOpportunitySetup && (!row.approval || row.approval.canIssue) && can('quote.issue')" @click="issue(row)">发出报价</el-dropdown-item>
           <el-dropdown-item v-if="row.status==='ISSUED' && !row.commercialLocked && !row.requiresOpportunitySetup && can('quote.revise')" @click="withdraw(row)">撤回（回草稿）</el-dropdown-item><el-dropdown-item v-if="row.status==='ISSUED' && !row.commercialLocked && can('quote.accept')" @click="openFeedback(row)">登记客户反馈</el-dropdown-item>
           <el-dropdown-item v-if="(['ISSUED','ACCEPTED','REJECTED','EXPIRED','VOID'].includes(row.status)||row.status==='DRAFT'&&row.restoredFromRevision) && !row.commercialLocked && !row.requiresOpportunitySetup && can('quote.revise')" @click="revise(row)">改价（生成 v{{ row.revisionNo+1 }}）</el-dropdown-item>
           <el-dropdown-item @click="openHistory(row)">历史版本</el-dropdown-item>
           <el-dropdown-item v-if="row.status==='ACCEPTED' && can('quote.contract')" @click="contract(row)">登记签约</el-dropdown-item>
           <el-dropdown-item v-if="!['VOID','CONTRACTED','REJECTED'].includes(row.status) && !row.commercialLocked && can('quote.void')" divided @click="voidRow(row)"><span class="danger-text">作废</span></el-dropdown-item>
-          <el-dropdown-item v-if="row.status==='DRAFT' && row.revisionNo===1 && !row.commercialLocked && can('quote.delete')" divided @click="deleteRow(row)"><span class="danger-text">删除</span></el-dropdown-item>
+          <el-dropdown-item v-if="row.status==='DRAFT' && row.revisionNo===1 && !row.commercialLocked && !approvalPending(row) && can('quote.delete')" divided @click="deleteRow(row)"><span class="danger-text">删除</span></el-dropdown-item>
         </el-dropdown-menu></template></el-dropdown></div></template></el-table-column>
       </el-table>
       <el-pagination v-if="total" class="pager" v-model:current-page="q.pageNum" :page-size="10" :total="total" layout="total, prev, pager, next" @current-change="load"/>
@@ -47,17 +47,23 @@ import {Refresh,MoreFilled} from '@element-plus/icons-vue'
 import Mock from '@/mock'
 import {canCap} from '@/permissions'
 import {enumLabel,fenToYuanText} from '@/quote-display'
+import {quoteApprovalLabels} from '@/lib/quote/approval-display'
 import {quoteWorkbook,serializeQuoteWorkbook} from '@/lib/quote/quote-workbook'
 import {showQuoteIssueProblems} from '@/lib/quote/issue-feedback'
 import QuoteStatusTag from './components/QuoteStatusTag.vue'
+import { QUOTE_REVIEWER_ROLE } from '@/mock/constants.js'
 const route=useRoute(),router=useRouter(),role=Mock.crmMe().data?.role
+const isApprovalReviewer=role===QUOTE_REVIEWER_ROLE
+const goApprovals=()=>router.push({path:'/workbench',query:{tab:'approvals',scope:'pending'}})
+const approvalPending=row=>['REVIEW','ESCALATED'].includes(row.approval?.status)
+const approvalNote=row=>{const status=row.approval?.status;return status&&status!=='UNSUBMITTED'?quoteApprovalLabels[status]:''}
 const can=cap=>canCap(role,cap),enums=ref({quoteTypes:[],statuses:[]}),rows=ref([]),total=ref(0),stats=ref({}),loading=ref(false),errorMsg=ref(''),emptyReason=ref(''),createdRange=ref([]),listCard=ref(),tableHeight=ref(400)
 const salesOwners=ref([])
 const q=reactive({quoteNo:'',project:'',salesOwner:'',customer:'',status:'',quoteType:'',pageNum:1,pageSize:10,customerCode:route.query.customerCode||'',opportunityId:route.query.opportunityId||''})
 const history=reactive({visible:false,quoteNo:'',rows:[],page:1})
 const feedback=reactive({visible:false,quoteNo:'',result:'ACCEPTED',reason:'',error:''})
 const kpis=computed(()=>[{icon:'📄',tone:'blue',value:stats.value.currentTotal||0,label:'报价单总数',title:`按主单号统计，另有 ${Math.max(0,(stats.value.total||0)-(stats.value.currentTotal||0))} 个历史修订版本`},{icon:'📤',tone:'cyan',value:stats.value.issued||0,label:'已发出待反馈'},{icon:'✅',tone:'green',value:stats.value.accepted||0,label:'客户接受待转合同'},{icon:'💰',tone:'purple',value:fenToYuanText(stats.value.inFlightAmountFen||0),label:'在途含税合计（元）'}])
-const emptyText=computed(()=>emptyReason.value==='OUT_OF_SCOPE'?'暂无你有权查看的报价单':emptyReason.value==='NO_DATA'?'还没有报价单':'没有符合条件的报价单')
+const emptyText=computed(()=>isApprovalReviewer?'审批任务请到「工作台 → 审批进度」查看':emptyReason.value==='OUT_OF_SCOPE'?'暂无你有权查看的报价单':emptyReason.value==='NO_DATA'?'还没有报价单':'没有符合条件的报价单')
 function query(){return {...q,createdFrom:createdRange.value?.[0]||'',createdTo:createdRange.value?.[1]||''}}
 function load(){loading.value=true;const r=Mock.listQuotes(query());loading.value=false;if(r.code!==200){rows.value=[];errorMsg.value=r.msg;return}errorMsg.value='';rows.value=r.rows||[];total.value=r.total||0;stats.value=r.stats||{};salesOwners.value=r.filterOptions?.salesOwners||[];emptyReason.value=r.emptyReason||'';nextTick(sizeTable)}
 function resetQuery(){Object.assign(q,{quoteNo:'',project:'',salesOwner:'',customer:'',status:'',quoteType:'',pageNum:1,customerCode:'',opportunityId:''});createdRange.value=[];load()}
@@ -70,7 +76,7 @@ async function issue(row){
   const validation=Mock.validateQuoteIssue(ref)
   if(validation.code!==200)return showQuoteIssueProblems(validation.issues || [{msg:validation.msg}])
   if(!await confirm('发出后本版内容和金额冻结，确认发出？','发出报价'))return
-  const result=Mock.issueQuote(ref)
+  const result=Mock.issueQuote(ref, { rowVersion: row.rowVersion })
   if(result.issues?.length)return showQuoteIssueProblems(result.issues)
   notify(result)
 }
