@@ -2,7 +2,7 @@ import {filterPipelineRows} from '../lib/opportunity/pipeline.js'
 /* 四张报表（方案 §6）。
  *
  * ★ 口径未定是这批报表最大的风险（Q1/Q2）。所以：
- *   · 「有效商机」这类判定全部收口到 isValidOpportunity()，业务改口径只改这一个函数
+ *   · 「有效线索」这类判定全部收口到 isValidOpportunity()，业务改口径只改这一个函数
  *   · 每个返回值都带 caliberNote，写明分子分母与待定项，页面直接展示
  *   · 比率统一 0–100 百分数；漏斗额外给 0–1 的 rate，两套都给，杜绝页面自己乘 100
  *
@@ -22,7 +22,7 @@ import {
   statusGroup,
 } from './constants.js'
 import { pick, paginate, operatorNow, staffOf } from './engine.js'
-import { leads, followLogs, statusLogs, opportunities, activities } from './data.js'
+import { leads, followLogs, opportunities, activities } from './data.js'
 /* 报表标签统一走字典（dicts 优先、constants 兜底），见下方 labelPriority 注释 */
 import { dictOf, opportunityInScope, scopeFilter } from './api.js'
 
@@ -81,16 +81,12 @@ const inRange = (l, q) => {
 const pct = (a, b) => (b > 0 ? Math.round((a / b) * 1000) / 10 : 0)
 
 /**
- * 已确认口径：跟进结果曾选「有意向」「已报价」「已签约意向」即算有效商机。
+ * 已确认口径：跟进结果曾选「有意向」「已报价」「已签约意向」即算有效线索。
  */
 export function isValidOpportunity(lead) {
   if (!lead) return false
   return followLogs.some((f) => !f.deleted && Number(f.subjectId) === Number(lead.leadId) && VALID_OPPORTUNITY_RESULTS.includes(f.followResult))
 }
-
-/** 是否曾经进入过某状态（漏斗②③⑤ 必须看历史，不能只看当前 status） */
-const everIn = (leadId, statusList) =>
-  statusLogs.some((s) => Number(s.lead_id) === Number(leadId) && statusList.indexOf(s.to_status) >= 0)
 
 const hasFollow = (leadId) => followLogs.some((f) => Number(f.subjectId) === Number(leadId))
 
@@ -117,7 +113,7 @@ export function reportOverview(q) {
     if (groupCount[g] !== undefined) groupCount[g] += 1
   })
 
-  const validOpp = rows.filter(isValidOpportunity).length
+  const validLead = rows.filter(isValidOpportunity).length
 
   // 9 态分布
   const statusDist = LEAD_STATUS.map((s) => {
@@ -147,7 +143,7 @@ export function reportOverview(q) {
         pending: groupCount.PENDING,
         assigned: groupCount.ASSIGNED,
         done: groupCount.DONE,
-        validOpp,
+        validLead,
         sumCheck,
       },
       groupDist: [
@@ -158,8 +154,8 @@ export function reportOverview(q) {
       statusDist,
       sourceTop,
       caliberNote:
-        '总量/新增/待处理/已分配/已完成/有效商机 6 项。总量按「获取时间」、新增按「录入时间」，两者不等是刻意的。' +
-        '有效商机取跟进结果曾选「有意向」「已报价」「已签约意向」的线索。待处理+已分配+已完成处理 = 总量，页面据此自检。',
+        '总量/新增/待处理/已分配/已完成/有效线索 6 项。总量按「获取时间」、新增按「录入时间」，两者不等是刻意的。' +
+        '有效线索取跟进结果曾选「有意向」「已报价」「已签约意向」的线索。待处理+已分配+已完成处理 = 总量，页面据此自检。',
     },
   }
 }
@@ -237,7 +233,7 @@ export function reportChannel(q) {
       oppTotal: rows.filter((l) => !!l.opportunity_id).length,
       caliberNote:
         '计数单位是「线索」不是「客户」。有效率 = 有效线索 ÷ 该渠道线索量；转化率 = 已转商机数 ÷ 该渠道线索量。' +
-        '有效线索取「曾判定」口径（待业务确认 Q1）；统计周期默认按获取时间区间，待业务确认 Q2。',
+        '有效线索取「曾判定」口径：跟进结果曾选择有意向、已报价或已签约意向；统计周期默认按获取时间区间。',
     },
   }
 }
@@ -329,14 +325,14 @@ export function reportFunnel(q) {
   const rows = alive().filter((l) => inRange(l, query))
 
   /* 5 阶段必须严格嵌套：后一阶段是前一阶段的子集，否则会出现「转化率 160%」这种倒挂。
+   * 有效线索由跟进结果推导，因此必须排在销售跟进之后；不能为了照抄原文顺序把它放回第二段。
    * 曾经踩过：四段各自独立判定（有效线索与销售跟进不同源），结果漏斗中间鼓出来一块。 */
   const s1Set = rows
-  const s2Set = s1Set.filter((l) => !!l.owner_user_id || everIn(l.leadId, ['PENDING_ACCEPT', 'FOLLOWING', 'ON_HOLD', 'CONVERTED', 'COMPLETED']))
-  const s3Set = s2Set.filter((l) => hasFollow(l.leadId))
-  // ④ 有效商机取跟进结果中曾选三种有效结果的线索。
-  const s4Set = s3Set.filter(isValidOpportunity)
-  // ⑤ 正式商机 = ④ 里已创建商机记录的
-  const s5Set = s4Set.filter(l=>opportunities.some(o=>o.oppId===l.opportunity_id&&!o.deleted&&!o.is_draft))
+  const s2Set = s1Set.filter((l) => hasFollow(l.leadId))
+  const s3Set = s2Set.filter(isValidOpportunity)
+  const liveOpps = opportunities.filter((o) => !o.deleted)
+  const s4Set = s3Set.filter((l) => l.opportunity_id && liveOpps.some((o) => Number(o.oppId) === Number(l.opportunity_id)))
+  const s5Set = s4Set.filter((l) => liveOpps.some((o) => Number(o.oppId) === Number(l.opportunity_id) && !o.is_draft))
 
   const s1 = s1Set.length
   const s2 = s2Set.length
@@ -346,10 +342,10 @@ export function reportFunnel(q) {
 
   const stages = [
     { key: 'register', label: '登记线索', count: s1, note: '按获取时间落在区间内的线索总数（漏斗基数）' },
-    { key: 'assigned', label: '已分配', count: s2, note: '登记线索中：当前有负责人或历史上曾分配' },
-    { key: 'followed', label: '销售跟进', count: s3, note: '已分配线索中：至少有一条跟进记录' },
-    { key: 'validOpp', label: '有效商机', count: s4, note: '已跟进线索中：曾选有意向、已报价或已签约意向' },
-    { key: 'opportunity', label: '正式商机', count: s5, note: '有效商机中：已创建商机记录（opportunity_id 非空）' },
+    { key: 'followed', label: '销售跟进', count: s2, note: '登记线索中：至少有一条跟进记录' },
+    { key: 'validLead', label: '有效线索', count: s3, note: '已跟进线索中：曾选有意向、已报价或已签约意向' },
+    { key: 'opportunity', label: '有效商机', count: s4, note: '有效线索中：已创建商机记录（含草稿）' },
+    { key: 'formalOpp', label: '正式商机', count: s5, note: '有效商机中：商机已转正式，草稿不计入' },
   ]
 
   const conversions = []
@@ -388,8 +384,8 @@ export function reportFunnel(q) {
       lossTotal: closed.length,
       caliberNote:
         '每阶段按 DISTINCT lead_id 计数，同一线索在一个阶段只计一次。' +
-        '② 阶段包含当前有负责人或历史上曾分配的线索，③④ 阶段按跟进记录统计；统计周期按线索获取时间。' +
-        '流失原因只统计「无效关闭」状态的线索，「暂缓」不计入流失。',
+        '② 按跟进记录统计；③ 有效线索取三种有效跟进结果；④ 有效商机为已创建商机记录；⑤ 正式商机不含草稿。' +
+        '统计周期按线索获取时间；流失原因只统计「无效关闭」状态的线索，「暂缓」不计入流失。',
     },
   }
 }

@@ -438,7 +438,7 @@
               <el-option
                 v-for="o in openOpps"
                 :key="o.oppId"
-                :label="`${o.opp_no} · ${o.opp_name}`"
+                :label="`${o.opp_no} · ${o.opp_name}（${o.stageName || o.stage}｜${o.ownerName || '未分配'}）`"
                 :value="o.oppId"
               />
             </el-select>

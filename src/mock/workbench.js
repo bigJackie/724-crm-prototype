@@ -294,7 +294,7 @@ function reportPanel(me) {
     scopeText: '全量经营数据',
     metrics: [
       { key: 'total', label: '线索总量', value: rows.length, hint: '全量', tone: 'primary', icon: 'Document', to: '/report', query: { tab: 'overview' } },
-      { key: 'valid', label: '有效商机', value: rows.filter(isValidOpportunity).length, hint: '有意向 / 已报价 / 已签约意向', tone: 'success', icon: 'Star', to: '/report', query: { tab: 'funnel' } },
+      { key: 'valid', label: '有效线索', value: rows.filter(isValidOpportunity).length, hint: '有意向 / 已报价 / 已签约意向', tone: 'success', icon: 'Star', to: '/report', query: { tab: 'funnel' } },
       { key: 'open', label: '在谈商机', value: openOpp.length, hint: `金额 ¥${sum(openOpp, 'amount').toLocaleString()}`, tone: 'warning', icon: 'TrendCharts', to: '/report', query: { tab: 'funnel' } },
       { key: 'win', label: '成交商机', value: winOpp.length, hint: `金额 ¥${sum(winOpp, 'amount').toLocaleString()}`, tone: 'danger', icon: 'Trophy', to: '/report', query: { tab: 'channel' } },
     ],

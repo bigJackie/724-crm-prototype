@@ -78,10 +78,7 @@
       <template #header>
         <div class="card-head card-head--end">
           <div class="head-actions" data-guide="pool-toolbar">
-            <el-button-group>
-              <el-button v-if="can('lead.import')" :icon="Upload" @click="doMigrate">导入</el-button>
-              <el-button :icon="Download" :loading="exporting" :disabled="!can('lead.export')" @click="doExport">导出</el-button>
-            </el-button-group>
+            <el-button :icon="Download" :loading="exporting" :disabled="!can('lead.export')" @click="doExport">导出</el-button>
             <el-button v-if="can('lead.assign')" :icon="Share" :disabled="!selection.length" @click="openBatchAssign">
               批量分配{{ selection.length ? `（${selection.length}）` : '' }}
             </el-button>
@@ -230,7 +227,7 @@ import { canCap } from '@/permissions'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Search, Refresh, Plus, Share, Operation, Upload, Download } from '@element-plus/icons-vue'
+import { Search, Refresh, Plus, Share, Operation, Download } from '@element-plus/icons-vue'
 import Mock, { toExportAoa, EXPORT_FIELDS } from '@/mock'
 import LeadNameCell from './components/LeadNameCell.vue'
 import LeadCreate from './LeadCreate.vue'
@@ -468,21 +465,6 @@ function doExport() {
   } finally {
     exporting.value = false
   }
-}
-
-function doMigrate() {
-  ElMessageBox.confirm(
-    '将从 1.0 线索读取存量数据并映射为 2.0 的 9 态。1.0 数据不会被修改，可重复执行（已存在的会跳过）。',
-    '导入',
-    { type: 'info' }
-  )
-    .then(() => {
-      const r = Mock.migrateFromV1({ convertedTarget: 'CONVERTED' })
-      if (r.code !== 200) return ElMessage.warning(r.msg)
-      ElMessage.success(r.msg)
-      load()
-    })
-    .catch(() => {})
 }
 
 /* 工作台点指标会带 ?status=xxx / ?firstFollowOverdue=true 跳进来，

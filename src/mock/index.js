@@ -102,7 +102,7 @@ const restored = store.load()
  *   saveRateCell / saveRepairCode 命中 save 前缀。
  *   同理，新增写方法先看这个正则认不认。 */
 const WRITE_RE =
-  /^(save|add|del|create|convert|assign|accept|return|transfer|hold|restart|close|reopen|submit|approve|reject|merge|win|lose|migrate|auto|import|read|set|update|invalidat|restore|issue|contract|void|retire)/
+  /^(save|add|del|create|convert|assign|accept|return|transfer|hold|restart|close|reopen|submit|approve|reject|merge|win|lose|migrate|auto|import|read|set|update|invalidat|restore|issue|contract|void|retire|dispatch|request|link)/
 
 /* 只读方法：报价单的 quoteEnums / getQuote / listQuotes / listQuotesByOpportunity /
    quoteActions 前缀都命不中 WRITE_RE，天然按只读处理（不会误触发落盘）。 */
