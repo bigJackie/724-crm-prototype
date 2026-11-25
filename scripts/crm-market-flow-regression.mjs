@@ -24,4 +24,15 @@ check('签约结果回写线索完成、订单号一致',()=>{assert.equal(lead.
 check('完成线索禁止继续写跟进且历史保留',()=>{const before=snapshot();assert.notEqual(Mock.saveFollow({subjectId:lead.leadId,followTime:'2026-11-03 09:00:00',followMode:'电话',followResult:'有意向',content:'不能写入'}).code,200);assert.equal(snapshot(),before)})
 const converted=ok(Mock.convertToClient(lead.leadId,{from_status:lead.status}));check('签约后转客户使用MES模拟编码，原线索和商机不丢失',()=>{const l=Mock.getLead(lead.leadId).data.lead;assert.ok(l.customer_code);assert.equal(Mock.getCustomer(l.customer_code).code,200);assert.equal(l.opportunity_id,opp.oppId)})
 as(1009);check('总览阶段组与9态总量相等，漏斗逐层不增大',()=>{const r=Mock.reportOverview({}).data;assert.equal(r.metrics.sumCheck,true);assert.equal(r.statusDist.reduce((n,s)=>n+s.count,0),r.metrics.total);const f=Mock.reportFunnel({}).data;assert.ok(f.stages.every((s,i)=>!i||s.count<=f.stages[i-1].count))})
+check('市场负责人仅统计本部门线索，超管仍看全量',()=>{
+  const date='2025-12-14'
+  const otherLead=ok(Mock.saveLead({customerName:'跨部门报表测试',contactName:'王明',contactMobile:'13801009988',source_l1:'SELF_DEVELOPED',industry:'CLOUD',province_code:'440000',city_code:'440300',demand_desc:'维保测试',acquisition_time:date+' 10:00:00'}))
+  ok(Mock.assignLead(otherLead.leadId,{from_status:otherLead.status,owner_user_id:1005}))
+  const query={startDate:date,endDate:date}
+  const totals=()=>[Mock.reportOverview(query).data.metrics.total,Mock.reportChannel(query).data.total,Mock.reportFollow(query).data.totals.assigned,Mock.reportFunnel(query).data.stages[0].count,Mock.reportIndustry(query).data.total]
+  assert.deepEqual(totals(),[1,1,1,1,1])
+  as(1001)
+  assert.deepEqual(totals(),[0,0,0,0,0])
+  assert.equal(Mock.reportChannel({}).data.total,Mock.listLeads({}).total)
+})
 console.log(`PASS ${count}/${count}：市场线索、分配、跟进、商机、报价、签约、客户及报表`)

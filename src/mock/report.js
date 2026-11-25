@@ -24,7 +24,7 @@ import {
 import { pick, paginate, operatorNow, staffOf } from './engine.js'
 import { leads, followLogs, statusLogs, opportunities, activities } from './data.js'
 /* 报表标签统一走字典（dicts 优先、constants 兜底），见下方 labelPriority 注释 */
-import { dictOf, opportunityInScope } from './api.js'
+import { dictOf, opportunityInScope, scopeFilter } from './api.js'
 
 /* ============================================================
  * 来源渠道标签的取值优先级 —— 改报表 label 前先看这里，别再只改一处
@@ -47,7 +47,11 @@ const sourceLabelMap = (type) => {
 }
 const labelByDict = (map, item) => map[String(item.value)] || item.label
 
-const alive = () => leads.filter((l) => !l.deleted)
+const alive = () => {
+  const rows = leads.filter((lead) => !lead.deleted)
+  const operator = operatorNow()
+  return operator.role === 'MARKET_ADMIN' ? scopeFilter(rows, operator) : rows
+}
 
 /** 报表统一筛选：时间、来源、活动、行业、区域、责任人、客户类型（需求 5.8） */
 const inRange = (l, q) => {

@@ -236,7 +236,6 @@ const allowedModules = computed(() => filterModules(MODULES, me.value.role))
 const NAV_GROUPS = [
   { key: 'market', label: '市场' },
   { key: 'sales', label: '销售与商务' },
-  { key: 'analysis', label: '分析' },
   { key: 'system', label: '系统' },
 ]
 const navPlain = computed(() => allowedModules.value.filter((m) => m.group === 'plain'))

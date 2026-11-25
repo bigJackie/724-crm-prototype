@@ -209,7 +209,7 @@ const FEATURES = {
       desc: '登记 → 已分配 → 销售跟进 → 有效商机 → 正式商机，五个阶段严格嵌套（后一阶段是前一阶段子集），每段有转化率与流失原因。',
     },
     {
-      route: { path: '/settings', query: { tab: 'dict' } },
+      route: { path: '/marketSettings', query: { tab: 'dict' } },
       target: 'dict-table',
       placement: 'bottom',
       title: '⑥ 字典：来源 / 行业 / 关闭原因 / 客户类型',
@@ -335,7 +335,7 @@ export const ROLE_GUIDES = [
         placement: 'bottom',
         title: '分配台：只读盯进度',
         desc: '审核环节已按反馈删除，分配动作也收归销售负责人。这个页面现在用来盯渠道线索的处理进度：哪些还没派出去、派了多久没接收。',
-        op: '你能看到全部待分配与在跟线索，但「分配」按钮不可用——需要催办时找销售负责人。',
+        op: '可查看本部门录入的待分配与在跟线索；需要派单时联系销售负责人。',
       },
       {
         route: { path: '/assign' },
@@ -343,12 +343,6 @@ export const ROLE_GUIDES = [
         placement: 'bottom',
         title: '分配工作台：三个维度独立筛',
         desc: '区域、行业、客户类型各自筛选，可以只看某一类。已等待超过接收时限的会标红。',
-      },
-      {
-        target: 'assign-table',
-        placement: 'bottom',
-        title: '批量分配 / 派给助理',
-        desc: '勾选多条一次派给同一个销售；也可以先派给销售助理做电话核实，核实完由助理指派给销售。',
       },
       {
         route: { path: '/report', query: { tab: 'channel' } },
@@ -365,11 +359,11 @@ export const ROLE_GUIDES = [
         desc: '按人比接收率与首跟及时率。市场部在授权范围内可以看跟进进度，不用反复向销售要进展。',
       },
       {
-        route: { path: '/settings', query: { tab: 'dict' } },
+        route: { path: '/marketSettings', query: { tab: 'dict' } },
         target: 'dict-table',
         placement: 'bottom',
-        title: '维护来源与客户类型',
-        desc: '一级来源 8 类固定语义，二级来源挂在一级下；客户类型的取值域也在这里定。改动立即生效于登记页与分配台。',
+        title: '维护线索来源',
+        desc: '市场部可维护一级与二级来源；行业、关闭原因和客户类型由系统管理员维护。',
       },
     ],
   },
@@ -583,7 +577,7 @@ export const ROLE_GUIDES = [
     summary: '维护字典、时限规则、账号、查日志',
     steps: [
       {
-        route: { path: '/settings', query: { tab: 'dict' } },
+        route: { path: '/marketSettings', query: { tab: 'dict' } },
         target: 'dict-table',
         placement: 'bottom',
         title: '字典维护',

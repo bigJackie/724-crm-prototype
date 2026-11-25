@@ -58,6 +58,9 @@ router.beforeEach((to) => {
   if (to.path === '/report' && ['opportunity', 'quote'].includes(to.query.tab)) {
     return { path: '/salesReport', query: to.query, hash: to.hash, replace: true }
   }
+  if (to.path === '/settings' && ['dict', 'inbound'].includes(to.query.tab)) {
+    return { path: '/marketSettings', query: to.query, hash: to.hash, replace: true }
+  }
   const moduleKey = to.meta && to.meta.moduleKey
   if (!moduleKey) return true
   const role = (Mock.crmMe().data || {}).role

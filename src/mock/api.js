@@ -613,7 +613,7 @@ export function missingFields(l) {
 }
 
 /** 按当前用户角色裁剪可见范围（原型模拟，不是鉴权；真后端必须用行级权限） */
-function scopeFilter(rows, me) {
+export function scopeFilter(rows, me) {
   if (!me) return rows
   /* 部门成员 id：本部门 = STAFF 里同 dept 的人。真后端应由组织架构接口给，这里按静态表反查 */
   const deptIds = (dept) => STAFF.filter((x) => x.dept === dept).map((x) => Number(x.userId))
