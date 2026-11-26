@@ -168,6 +168,22 @@ export function reportChannel(q) {
   const rows = alive().filter((l) => inRange(l, query))
   const total = rows.length
 
+  /* 成交口径：线索关联的商机状态为赢单。
+     · 不能拿 lead.status=COMPLETED 代替：赢单与丢单都会回写「已完成」
+     · 金额取商机的实际签约金额（元，含税），不是预计金额 */
+  const dealOf = (l) => (l.opportunity_id
+    ? opportunities.find((o) => Number(o.oppId) === Number(l.opportunity_id))
+    : null)
+  const wonRows = (list) => list.filter((l) => {
+    const o = dealOf(l)
+    return !!o && o.status === 'WIN'
+  })
+  const wonAmountOf = (list) => wonRows(list).reduce((a, l) => a + (Number(dealOf(l).contract_amount) || 0), 0)
+  const dealFields = (list) => ({
+    wonCount: wonRows(list).length,
+    wonAmount: wonAmountOf(list),
+  })
+
   const build = (list, map) =>
     list
       .map((s) => {
@@ -182,6 +198,7 @@ export function reportChannel(q) {
           validRate: pct(valid, sub.length),
           oppCount: opp,
           convRate: pct(opp, sub.length),
+          ...dealFields(sub),
         }
       })
       .filter((x) => x.leadCount > 0)
@@ -199,6 +216,7 @@ export function reportChannel(q) {
       leadCount: sub.length,
       validCount: sub.filter(isValidOpportunity).length,
       oppCount: sub.filter((l) => !!l.opportunity_id).length,
+      ...dealFields(sub),
     }
   })
     .filter((x) => x.leadCount > 0)
@@ -215,6 +233,7 @@ export function reportChannel(q) {
         leadCount: sub.length,
         validCount: sub.filter(isValidOpportunity).length,
         oppCount: sub.filter((l) => !!l.opportunity_id).length,
+        ...dealFields(sub),
       }
     })
     .filter((x) => x.leadCount > 0)
@@ -231,8 +250,11 @@ export function reportChannel(q) {
       sumLeadCount: byL1.reduce((a, x) => a + x.leadCount, 0),
       validTotal: rows.filter(isValidOpportunity).length,
       oppTotal: rows.filter((l) => !!l.opportunity_id).length,
+      wonTotal: wonRows(rows).length,
+      wonAmountTotal: wonAmountOf(rows),
       caliberNote:
         '计数单位是「线索」不是「客户」。有效率 = 有效线索 ÷ 该渠道线索量；转化率 = 已转商机数 ÷ 该渠道线索量。' +
+        '成交按关联商机状态为「赢单」统计，金额取实际签约金额（含税，元）；「已完成」同时包含赢单与丢单，不能替代成交口径。' +
         '有效线索取「曾判定」口径：跟进结果曾选择有意向、已报价或已签约意向；统计周期默认按获取时间区间。',
     },
   }

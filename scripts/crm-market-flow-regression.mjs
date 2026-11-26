@@ -68,4 +68,18 @@ check('销售可补本人线索的信用代码，但不能改其他字段',()=>{
   const before=snapshot();const denied=Mock.saveLead({leadId:row.leadId,contactName:'越权改名'});assert.notEqual(denied.code,200);assert.equal(snapshot(),before)
   const saved=ok(Mock.saveLead({leadId:row.leadId,credit_code:'91440300MA5CREDIT01'}));assert.equal(saved.credit_code,'91440300MA5CREDIT01')
 })
+check('成交统计按赢单商机口径，可从已完成线索中区分赢单',()=>{
+  as(1001)
+  const channel=Mock.reportChannel({}).data
+  const won=Mock.listLeads({dealResult:'WIN',pageSize:200}).rows
+  assert.equal(channel.wonTotal,won.length)
+  assert.equal(channel.wonAmountTotal,won.reduce((a,r)=>a+(Number(r.signedAmount)||0),0))
+  const seed=won.find((r)=>r.leadCode==='LD9111')
+  assert.ok(seed,'演示赢单线索必须在成交结果中')
+  assert.equal(seed.signedAmount,960000)
+  const referral=channel.rows.find((r)=>r.value==='REFERRAL')
+  assert.ok(referral.wonCount>=1)
+  assert.ok(channel.wonTotal<=Mock.listLeads({status:'COMPLETED',pageSize:200}).total)
+  assert.ok(Mock.listLeads({dealResult:'LOSE',pageSize:200}).rows.every((r)=>r.dealResult==='LOSE'))
+})
 console.log(`PASS ${count}/${count}：市场线索、分配、跟进、商机、报价、签约、客户及报表`)

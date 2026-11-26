@@ -211,9 +211,10 @@
               <el-descriptions-item label="商机名称">{{ opportunity.opp_name }}</el-descriptions-item>
               <el-descriptions-item label="阶段">{{ opportunity.stageName }}</el-descriptions-item>
               <el-descriptions-item label="状态">{{ opportunity.statusName }}</el-descriptions-item>
-              <el-descriptions-item label="金额">¥{{ (opportunity.amount || 0).toLocaleString() }}</el-descriptions-item>
+              <el-descriptions-item :label="opportunity.status === 'WIN' ? '签约金额' : '预计金额'">¥{{ ((opportunity.status === 'WIN' ? opportunity.contract_amount : opportunity.amount) || 0).toLocaleString() }}</el-descriptions-item>
+              <el-descriptions-item v-if="opportunity.status === 'WIN' && opportunity.sign_date" label="签约日期">{{ opportunity.sign_date }}</el-descriptions-item>
             </el-descriptions>
-            <el-button class="mt8" size="small" @click="goOpp">查看商机</el-button>
+            <el-button v-if="canViewOpp" class="mt8" size="small" @click="goOpp">查看商机</el-button>
           </template>
           <el-empty v-else description="未转商机" :image-size="60">
 
@@ -578,7 +579,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Back } from '@element-plus/icons-vue'
 import Mock from '@/mock'
-import { canCap, canEditLead, canEditLeadCredit } from '@/permissions'
+import { canCap, canEditLead, canEditLeadCredit, canModule } from '@/permissions'
 import SourceCascader from './components/SourceCascader.vue'
 import LeadNameCell from './components/LeadNameCell.vue'
 import { VALID_OPPORTUNITY_RESULTS } from '@/mock/constants.js'
@@ -596,6 +597,8 @@ const opportunity = ref(null)
 const client = ref(null)
 const me = ref({})
 const loadError = ref('')
+/* 市场部能看到成交结果，但没有商机模块权限，隐藏必然 403 的跳转按钮 */
+const canViewOpp = computed(() => canModule((me.value || {}).role, 'opportunity'))
 
 const salesStaff = computed(() => (enums.value.staff || []).filter((s) => ['SALES', 'SALES_DIRECTOR', 'ASSISTANT'].includes(s.role)))
 const bizStaff = computed(() => (enums.value.staff || []).filter((s) => s.role === 'BIZ_MANAGER' || s.role === 'SALES_DIRECTOR'))

@@ -153,6 +153,9 @@ export function decorateLead(l) {
   if (!l) return null
   const owner = staffOf(l.owner_user_id)
   const ct = dictOf('CUSTOMER_TYPE').find((x) => x.dict_value === l.customer_type)
+  const deal = l.opportunity_id ? findOpp(l.opportunity_id) : null
+  const won = !!deal && deal.status === 'WIN'
+  const lost = !!deal && deal.status === 'LOSE'
   return {
     ...clone(l),
     leadCode: 'LD' + l.leadId,
@@ -160,6 +163,12 @@ export function decorateLead(l) {
     statusTagType: statusTagType(l.status),
     statusGroup: statusGroup(l.status),
     oppFlagName: labelOf(OPP_FLAG, l.opportunity_flag),
+    /* 成交结果只认关联商机的状态：线索「已完成」同时包含赢单与丢单，
+       直接看 status 会把丢单当成成交。金额只在赢单时给，未赢单保持 null。 */
+    dealResult: won ? 'WIN' : lost ? 'LOSE' : '',
+    dealResultName: won ? '赢单' : lost ? '丢单' : '',
+    signedAmount: won ? Number(deal.contract_amount || 0) : null,
+    signDate: won ? String(deal.sign_date || '') : '',
     /* 来源名走 sourceLabel（字典优先），与 report.js 报表标签同口径；
        导出 xlsx / 导入模板的「一级来源」列都取自这两个字段，跟着一起生效。 */
     sourceL1Name: sourceLabel('l1', l.source_l1),
@@ -677,6 +686,16 @@ export function listLeads(q) {
   if (ownerId) rows = rows.filter((l) => Number(l.owner_user_id) === Number(ownerId))
   const activityId = pick(query, 'activity_id', 'activityId')
   if (activityId) rows = rows.filter((l) => Number(l.activity_id) === Number(activityId))
+  /* 成交结果按关联商机状态过滤，不能用线索 status 代替（赢单和丢单都是 COMPLETED） */
+  const dealResult = String(pick(query, 'dealResult', 'deal_result') || '').toUpperCase()
+  if (dealResult) {
+    rows = rows.filter((l) => {
+      const o = l.opportunity_id
+        ? opportunities.find((x) => Number(x.oppId) === Number(l.opportunity_id))
+        : null
+      return !!o && o.status === dealResult
+    })
+  }
   const acceptStatus = pick(query, 'accept_status', 'acceptStatus')
   if (acceptStatus !== undefined) rows = rows.filter((l) => Number(l.accept_status) === Number(acceptStatus))
 

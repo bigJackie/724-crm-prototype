@@ -4,6 +4,9 @@
     <!-- 筛选 -->
     <el-card shadow="never" class="mb12" data-guide="pool-filter">
       <el-form :inline="true" size="small" class="filter">
+        <el-form-item v-if="query.activity_id" label="关联活动">
+          <el-tag closable @close="clearActivity">{{ activityName || ('#' + query.activity_id) }}</el-tag>
+        </el-form-item>
         <el-form-item label="一级来源">
           <el-select v-model="query.source_l1" placeholder="全部" clearable style="width: 150px" @change="onL1Change">
             <el-option v-for="d in enums.sourceL1" :key="d.value" :label="d.label" :value="d.value" />
@@ -52,6 +55,12 @@
         <el-form-item label="商机判断">
           <el-select v-model="query.opportunity_flag" placeholder="全部" clearable style="width: 130px">
             <el-option v-for="f in enums.oppFlag" :key="f.value" :label="f.label" :value="f.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="成交结果">
+          <el-select v-model="query.dealResult" placeholder="全部" clearable style="width: 110px">
+            <el-option label="赢单" value="WIN" />
+            <el-option label="丢单" value="LOSE" />
           </el-select>
         </el-form-item>
         <el-form-item label="获取时间">
@@ -129,6 +138,15 @@
         <el-table-column label="状态" width="98" align="center">
           <template #default="{ row }">
             <el-tag size="small" :type="row.statusTagType">{{ row.statusName }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="成交结果" width="118" align="center">
+          <template #default="{ row }">
+            <template v-if="row.dealResult">
+              <el-tag size="small" :type="row.dealResult === 'WIN' ? 'success' : 'info'">{{ row.dealResultName }}</el-tag>
+              <div v-if="row.dealResult === 'WIN'" class="deal-amount">{{ money(row.signedAmount) }}</div>
+            </template>
+            <span v-else class="muted">—</span>
           </template>
         </el-table-column>
         <el-table-column label="商机判断" width="100" align="center">
@@ -277,7 +295,7 @@ const dateRange = ref([])
 const advanced = ref(false)
 const advancedCount = computed(() => {
   let n = 0
-  ;['source_l2', 'province_code', 'city_code', 'industry', 'customer_type', 'opportunity_flag'].forEach((k) => { if (query[k]) n += 1 })
+  ;['source_l2', 'province_code', 'city_code', 'industry', 'customer_type', 'opportunity_flag', 'dealResult'].forEach((k) => { if (query[k]) n += 1 })
   if (dateRange.value && dateRange.value.length === 2) n += 1
   if (query.firstFollowOverdue) n += 1
   return n
@@ -285,9 +303,10 @@ const advancedCount = computed(() => {
 
 const query = reactive({
   source_l1: '', source_l2: '', status: '', province_code: '', city_code: '',
-  industry: '', customer_type: '', opportunity_flag: '', keyword: '',
+  industry: '', customer_type: '', opportunity_flag: '', keyword: '', dealResult: '', activity_id: null,
   firstFollowOverdue: false, pageNum: 1, pageSize: 10,
 })
+const activityName = ref('')
 
 const assignVisible = ref(false)
 const assignTarget = ref({})
@@ -313,6 +332,18 @@ const salesStaff = computed(() => (enums.value.staff || []).filter((s) => ['SALE
 function isOverdue(t) {
   if (!t) return false
   return String(t) < new Date().toISOString().slice(0, 19).replace('T', ' ')
+}
+
+const money = (v) => '¥' + (Number(v) || 0).toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+
+function clearActivity() {
+  query.activity_id = null
+  activityName.value = ''
+  const next = { ...route.query }
+  delete next.activity_id
+  delete next.activityName
+  router.replace({ path: route.path, query: next, hash: route.hash })
+  reload()
 }
 
 function buildQuery() {
@@ -341,10 +372,16 @@ function reload() {
 function resetQuery() {
   Object.assign(query, {
     source_l1: '', source_l2: '', status: '', province_code: '', city_code: '',
-    industry: '', customer_type: '', opportunity_flag: '', keyword: '',
+    industry: '', customer_type: '', opportunity_flag: '', keyword: '', dealResult: '', activity_id: null,
     firstFollowOverdue: false, pageNum: 1, pageSize: 10,
   })
   dateRange.value = []
+  activityName.value = ''
+  const next = { ...route.query }
+  delete next.dealResult
+  delete next.activity_id
+  delete next.activityName
+  router.replace({ path: route.path, query: next, hash: route.hash })
   load()
 }
 
@@ -490,6 +527,23 @@ function applyRouteQuery() {
   if (q.customer_type) query.customer_type = q.customer_type
   if (String(q.firstFollowOverdue) === 'true') query.firstFollowOverdue = true
   if (q.keyword) query.keyword = q.keyword
+  /* 渠道贡献下钻：来源/活动/成交结果/时间范围必须接住，否则会落到无条件的全量列表 */
+  if (q.source_l1) query.source_l1 = q.source_l1
+  if (q.source_l2) query.source_l2 = q.source_l2
+  if (q.province_code) query.province_code = q.province_code
+  if (q.owner_user_id) query.owner_user_id = q.owner_user_id
+  if (q.activity_id) {
+    query.activity_id = q.activity_id
+    activityName.value = String(q.activityName || '')
+  }
+  if (q.dealResult) {
+    query.dealResult = String(q.dealResult).toUpperCase()
+    advanced.value = true
+  }
+  if (q.startDate && q.endDate) {
+    dateRange.value = [String(q.startDate), String(q.endDate)]
+    advanced.value = true
+  }
 }
 
 onMounted(() => {
@@ -558,6 +612,12 @@ onMounted(() => {
   text-align: center;
 }
 .nowrap {
+  white-space: nowrap;
+}
+.deal-amount {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--c-muted);
   white-space: nowrap;
 }
 /* 操作列三个文字按钮要在一行里，换行会让行高抖动 */
