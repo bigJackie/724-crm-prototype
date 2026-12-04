@@ -187,17 +187,16 @@ async function reviseFromHistory() {
   if (result.code !== 200) return ElMessage.error(result.msg)
   const current = result.data
   try {
-    const {value} = await ElMessageBox.prompt(!source.isHistorical && current.opportunityChanges?.quantities.some(row=>row.requested===0) ? '新修订会移除商机已删除的型号。填写新修订原因' : '填写新修订原因', source.isHistorical ? '复用历史报价快照' : '按最新配置生成修订', {
+    const {value} = await ElMessageBox.prompt(current.opportunityChanges?.quantities.some(row=>row.requested===0) ? '新修订会移除商机已删除的型号。填写新修订原因' : '填写新修订原因', source.isHistorical ? '从历史版本生成新修订' : '按最新配置生成修订', {
       inputValidator: value => String(value || '').trim().length >= 2 || '请输入至少两个字',
     })
     const r = Mock.createQuoteRevision(current.revisionRef, {
-      rowVersion:current.rowVersion, reason:value, confirmRemovedModels:!source.isHistorical,
+      rowVersion:current.rowVersion, reason:value, confirmRemovedModels:true,
       ...(source.isHistorical ? {sourceRevisionRef:source.revisionRef} : {}),
     })
     if (r.code !== 200) return ElMessage.error(r.msg)
     ElMessage.success(r.msg)
-    await router.push('/quote/' + r.data.revisionRef + (source.isHistorical ? '/preview' : ''))
-    load()
+    await router.push('/quote/' + r.data.revisionRef)
   } catch { /* 取消 */ }
 }
 async function issue(){

@@ -111,7 +111,7 @@ const steps = computed(() => {
 
 function finish(result, message) {
   if (result.code !== 200) {
-    if (result.issues?.length) return showQuoteIssueProblems(result.issues)
+    if (result.issues?.length) return showQuoteIssueProblems(result.issues, '无法提交审批')
     return ElMessage.error(result.msg)
   }
   ElMessage.success(message)

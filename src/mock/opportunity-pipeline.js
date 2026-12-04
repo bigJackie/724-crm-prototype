@@ -164,6 +164,7 @@ export function saveOpportunity(payload={}){
  if(row&&!row.is_draft&&draft)return bad('正式商机不能退回草稿')
  const errors={};const required=(key,label)=>{if(!String(d[key]??'').trim())errors[key]=label+'必填'}
  if(!draft){for(const [key,label] of [['opp_name','项目名称'],['customer_name','客户名称'],['project_type','项目类别'],['customer_category','客户类别'],['owner_user_id','销售'],['project_source','项目来源'],['expected_month','预计签约月份'],['expected_week','预计签约周'],['tax_rate_bp','税率']])required(key,label)
+ if(d.project_source==='业务合伙人')required('partner_name','合伙人名称')
  if(!amountValid(d.expected_amount))errors.expected_amount='请填写有效金额，最多两位小数'
  if (!products.length || products.some(item => !item.model)) errors.model = '请填写每行型号'
  }
@@ -229,6 +230,33 @@ export function saveOpportunity(payload={}){
  row.expected_amount=d.expected_amount==null||d.expected_amount===''?null:Math.round(Number(d.expected_amount)*100)/100;row.amount=row.expected_amount??0;row.products=products;row.model=products[0]?.model||'';row.quantity=products[0]?.quantity??null;row.project_stage=row.project_stage||projectStage(row)
  audit(row,id?'EDIT':'CREATE',before,me);return result(row)
 }
+export function saveOpportunityQuoteInitiation(id, payload = {}) {
+ const me = operatorNow()
+ if (!canCap(me.role, 'quote.create')) return denied('quote.create')
+ const row = opportunities.find(o => o.oppId === Number(id) && !o.deleted)
+ if (!row) return bad('商机不存在')
+ if (!opportunityInScope(row, me)) return {code:403, msg:'该商机不在你的数据范围内，如需操作请联系管理员'}
+ if (payload.rowVersion != null && Number(payload.rowVersion) !== Number(row.rowVersion || 1)) return bad('商机已被修改，请刷新后重试', 'rowVersion')
+ if (row.is_draft || row.status !== 'OPEN') return bad('只有正式进行中的商机可以发起报价')
+ if (projectStage(row) === 'VERIFY') {
+   const before = clone({...row, pipeline_logs:undefined})
+   row.project_stage = 'QUOTE'
+   row.stage = 'QUOTE'
+   audit(row, 'QUOTE_INIT', before, me)
+ }
+ return result(row)
+}
+export function saveOpportunityPmcNotice(id, payload = {}) {
+ const checked = target(id, 'opportunity.edit', payload.rowVersion)
+ if (checked.error) return checked.error
+ const {row, me} = checked
+ if (row.is_draft || row.status !== 'OPEN') return bad('只有正式进行中的商机可通知 PMC')
+ if (row.project_type !== '维修') return bad('只有维修商机需要通知 PMC 建单')
+ const before = clone({...row, pipeline_logs:undefined})
+ row.pmc_notified_at = now()
+ audit(row, 'NOTIFY_PMC', before, me)
+ return result(row)
+}
 export function saveOpportunityProjectStage(id, payload = {}) {
  const completing = payload.project_stage === 'ACCEPTED'
  const t = target(id, completing ? 'opportunity.complete' : 'opportunity.stage', payload.rowVersion)
@@ -242,7 +270,7 @@ export function saveOpportunityProjectStage(id, payload = {}) {
    audit(row, 'STAGE', before, me)
    return result(row)
  }
- if (current !== 'DELIVERY' || !completing) return bad('请依次推进交付和验收完成')
+ if (current !== 'DELIVERY' || !completing) return bad('请依次推进交付和验收/出库')
  if (!['SUPER_ADMIN','SALES_DIRECTOR'].includes(me.role)
    && ![row.create_by,row.owner_user_id].some(userId => Number(userId) === Number(me.userId))) {
    return {code:403,msg:'仅创建人、负责销售或有权限的销售负责人可确认完成'}
@@ -250,10 +278,18 @@ export function saveOpportunityProjectStage(id, payload = {}) {
  if (!validDate(payload.completed_date) || payload.completed_date > todayStr() || payload.completed_date < (row.sign_date || '')) {
    return bad('请填写有效的实际结束日期','completed_date')
  }
+ if (payload.repair_succeeded === 'NO') {
+   const failureReason = String(payload.delivery_failure_reason || '').trim()
+   if (!failureReason) return bad('请填写交付失败原因','delivery_failure_reason')
+   const before = clone({...row, pipeline_logs:undefined})
+   Object.assign(row, {status:'DELIVERY_FAILED', completed_date:payload.completed_date, delivery_failure_reason:failureReason})
+   const evidenceText = String(payload.completion_evidence || '').trim()
+   if (evidenceText) row.completion_evidence = evidenceText
+   audit(row, 'DELIVERY_FAIL', before, me)
+   return result(row)
+ }
  const evidence = String(payload.completion_evidence || '').trim()
  if (!evidence) return bad('请填写项目结束依据','completion_evidence')
- const amounts = pipelineView(row)
- if (amounts.receivedAmount == null || amounts.unreceivedAmount !== 0) return bad('请先确认全部款项已收齐')
  let repairException = null
  if (row.project_type==='维修') {
    const uncovered = repairFulfillment(row).coverage.filter(item=>item.missing>0)
@@ -266,8 +302,15 @@ export function saveOpportunityProjectStage(id, payload = {}) {
      repairException = {reason,evidence:detail,uncovered}
    }
  }
+ const amounts = pipelineView(row)
+ const settled = amounts.receivedAmount != null && amounts.unreceivedAmount === 0
  const before = clone({...row, pipeline_logs:undefined})
- Object.assign(row, {project_stage:'ACCEPTED', completed_date:payload.completed_date, completion_evidence:evidence})
+ Object.assign(row, {
+   project_stage: settled ? 'PAYMENT_CLOSED' : 'ACCEPTED',
+   completed_date: payload.completed_date,
+   completion_evidence: evidence,
+   ...(settled ? {payment_closed_at: now()} : {}),
+ })
  if (repairException) row.repair_fulfillment_exception = repairException
  audit(row, 'STAGE', before, me)
  return result(row)
@@ -304,11 +347,16 @@ export function saveOpportunitySigning(id,payload={}){
 export function saveOpportunityFinance(id,payload={}){
  const t=target(id,'opportunity.finance',payload.rowVersion);if(t.error)return t.error;const {row,me}=t
  if(row.status!=='WIN')return bad('请先登记签约')
- if (projectStage(row) === 'ACCEPTED' && row.completion_evidence && Number(payload.received_amount) !== Number(row.contract_amount)) return bad('已完成商机的回款必须保持结清','received_amount')
+ if (projectStage(row) === 'PAYMENT_CLOSED' && Number(payload.received_amount) !== Number(row.contract_amount)) return bad('已回款闭环商机的回款必须保持结清','received_amount')
  for(const key of ['received_amount','invoiced_amount'])if(payload[key]!=null&&payload[key]!==''&&(!amountValid(payload[key])||Number(payload[key])>Number(row.contract_amount)))return bad('累计金额须在零与实际签约金额之间，最多两位小数',key)
  if(payload.expected_payment_date&&!validDate(payload.expected_payment_date))return bad('请选择有效日期','expected_payment_date')
  const before=clone({...row,pipeline_logs:undefined});for(const key of ['received_amount','invoiced_amount'])row[key]=payload[key]==null||payload[key]===''?null:Math.round(Number(payload[key])*100)/100
- row.expected_payment_date=String(payload.expected_payment_date||'');audit(row,'FINANCE',before,me);return result(row)
+ row.expected_payment_date=String(payload.expected_payment_date||'')
+ if (projectStage(row) === 'ACCEPTED' && row.received_amount != null && Math.round((Number(row.contract_amount) - Number(row.received_amount)) * 100) === 0) {
+   row.project_stage = 'PAYMENT_CLOSED'
+   row.payment_closed_at = now()
+ }
+ audit(row,'FINANCE',before,me);return result(row)
 }
 export function reportPipeline(query = {}) {
  const me = operatorNow()

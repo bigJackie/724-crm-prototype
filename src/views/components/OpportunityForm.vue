@@ -4,15 +4,16 @@
    <div class="form-section">项目与客户</div>
    <el-form-item label="项目名称" required :error="errors.opp_name"><el-input v-model="form.opp_name" :readonly="identityLocked" maxlength="200"/></el-form-item><el-form-item label="客户名称" required :error="errors.customer_name"><el-input v-if="identityLocked" v-model="form.customer_name" readonly/><el-autocomplete v-else v-model="form.customer_name" :fetch-suggestions="searchCustomers" value-key="value" clearable maxlength="200" @input="form.customer_code=''" @select="pickCustomer"/></el-form-item>
    <el-form-item label="服务主体" required :error="errors.service_company_id"><el-select v-model="form.service_company_id" filterable><el-option v-for="company in enums.companies" :key="company.id" :value="company.id" :label="company.name"/></el-select></el-form-item>
-   <el-form-item label="项目类别" required :error="errors.project_type"><el-select v-model="form.project_type"><el-option v-for="value in enums.types" :key="value" :value="value"/></el-select></el-form-item>
+   <el-form-item label="项目类别" required :error="errors.project_type"><el-select v-model="form.project_type" :disabled="Boolean(record?.main_quote_no)"><el-option v-for="value in enums.types" :key="value" :value="value"/></el-select></el-form-item>
    <el-form-item label="客户类别" required :error="errors.customer_category"><el-select v-model="form.customer_category"><el-option v-for="item in enums.customerCategories" :key="item.value" :value="item.value" :label="item.label"/></el-select></el-form-item>
    <el-form-item label="销售" required :error="errors.owner_user_id"><el-select v-model="form.owner_user_id" filterable><el-option v-for="item in enums.owners" :key="item.userId" :value="item.userId" :label="item.name"/></el-select></el-form-item>
-   <el-form-item label="项目来源" required :error="errors.project_source"><el-select v-model="form.project_source"><el-option v-for="value in enums.sources" :key="value" :value="value"/></el-select></el-form-item><el-form-item v-if="form.project_source==='业务合伙人'" label="合伙人名称"><el-input v-model="form.partner_name"/></el-form-item>
+   <el-form-item label="项目来源" required :error="errors.project_source"><el-select v-model="form.project_source"><el-option v-for="value in enums.sources" :key="value" :value="value"/></el-select></el-form-item><el-form-item v-if="form.project_source==='业务合伙人'" label="合伙人名称" required :error="errors.partner_name"><el-input v-model="form.partner_name"/></el-form-item>
    <div class="form-section">产品需求</div>
    <el-form-item label="型号与数量" required :error="errors.model || errors.quantity || errors.products" class="product-items">
     <div class="product-rows">
      <div v-for="(item,index) in form.products" :key="index" class="product-row">
-      <el-select v-model="item.model" filterable allow-create default-first-option clearable :aria-label="'型号 '+(index+1)" placeholder="型号">
+      <el-select v-model="item.model" filterable default-first-option clearable :aria-label="'型号 '+(index+1)" placeholder="型号">
+       <el-option v-if="item.model && !(enums.models||[]).some(m=>m.modelCode===item.model)" :value="item.model" :label="item.model+'（历史型号）'"/>
        <el-option v-for="model in enums.models" :key="model.modelCode" :value="model.modelCode" :label="model.modelCode+' · '+model.modelName"/>
       </el-select>
       <el-input-number v-model="item.quantity" :min="1" :precision="0" :controls="false" :aria-label="'数量 '+(index+1)" placeholder="数量"/>

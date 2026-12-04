@@ -11,7 +11,9 @@
 import { now, operatorNow, staffOf } from './engine.js'
 import { QUOTE_REVIEWER_ROLE, SCOPE_TEXT } from './constants.js'
 import { leads, opportunities } from './data.js'
+import { opportunityInScope } from './api.js'
 import { isValidOpportunity } from './report.js'
+import { pipelineView } from '../lib/opportunity/pipeline.js'
 
 const alive = () => leads.filter((l) => !l.deleted)
 
@@ -175,6 +177,23 @@ function buildTodos(me, rows) {
     '/lead',
     { tab: 'pool', status: 'ON_HOLD' }
   )
+
+  // ⑦ 已验收/出库待回款闭环（计时看板）
+  if (['SUPER_ADMIN', 'SALES_DIRECTOR', 'SALES', 'ASSISTANT'].includes(me.role)) {
+    const agingOpps = opportunities
+      .filter((o) => !o.deleted && !o.is_draft && o.status === 'WIN' && opportunityInScope(o, me))
+      .map((o) => pipelineView(o))
+      .filter((v) => v.projectStage === 'ACCEPTED' && (v.unreceivedAmount == null || v.unreceivedAmount > 0))
+    const maxDays = agingOpps.reduce((m, v) => Math.max(m, v.agingDays || 0), 0)
+    push(
+      'payment-aging',
+      '待回款闭环',
+      `已验收/出库未结清回款（最长账龄 ${maxDays} 天）`,
+      agingOpps,
+      '/opportunity',
+      { project_stage: 'ACCEPTED', status: 'WIN' }
+    )
+  }
 
   return list
 }
