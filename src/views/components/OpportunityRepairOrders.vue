@@ -8,7 +8,7 @@
     </template>
     <div v-if="fulfillment.coverage.length" class="repair-orders-coverage">
       <el-tag v-for="item in fulfillment.coverage" :key="item.model" :type="item.missing && !fulfillment.exception ? 'warning' : 'info'" effect="plain">
-        {{ item.model }} {{ item.linked }}/{{ item.quantity }} 台
+        {{ item.model }} {{ item.linked }}/{{ item.quantity }} 台{{ item.missing ? ` · 缺少 ${item.missing} 台` : '' }}
       </el-tag>
     </div>
     <el-table v-if="fulfillment.orders.length" :data="pageRows" row-key="workOrderNo" highlight-current-row max-height="360" size="small">

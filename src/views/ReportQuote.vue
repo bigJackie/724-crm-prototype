@@ -63,7 +63,9 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import Mock from '@/mock'
+import { canModule } from '@/permissions'
 import { addDays } from '@/date'
 import OpportunityCharts from './components/OpportunityCharts.vue'
 import OpportunityMoney from './components/OpportunityMoney.vue'
@@ -80,6 +82,8 @@ const trendSeries = [
   { key: 'created', label: '新增主单' },
   { key: 'firstIssued', label: '首次发出主单' },
 ]
+const router = useRouter()
+const canOpenQuotes = canModule(Mock.crmMe().data?.role, 'quotes')
 const range = ref([])
 const trendRange = ref([])
 const filters = reactive({ quoteType: '', status: '', salesOwnerId: '' })
@@ -120,18 +124,34 @@ function reset() {
 }
 
 function selectGroup(row) {
+  if (!canOpenQuotes || !row || row.value === '-') return
+  const next = {
+    quoteType: filters.quoteType,
+    status: filters.status,
+    salesOwner: data.value.salesOwners?.find(item => String(item.value) === String(filters.salesOwnerId))?.label || '',
+    createdFrom: range.value?.[0] || '',
+    createdTo: range.value?.[1] || '',
+  }
   const field = selectedDimension.value.filter
-  if (field) {
-    filters[field] = row.value
+  if (field === 'salesOwnerId') {
+    next.salesOwner = row.label && row.label !== '—' ? row.label : ''
+  } else if (field) {
+    next[field] = row.value
+  } else if (/^\d{4}-\d{2}$/.test(row.value)) {
+    const [year, month] = row.value.split('-').map(Number)
+    const nextMonth = month === 12 ? `${year + 1}-01-01` : `${year}-${String(month + 1).padStart(2, '0')}-01`
+    const firstDay = `${row.value}-01`
+    const lastDay = addDays(nextMonth, -1)
+    const [from = firstDay, to = lastDay] = range.value || []
+    next.createdFrom = from > firstDay ? from : firstDay
+    next.createdTo = to < lastDay ? to : lastDay
+  } else {
     return
   }
-  if (!/^\d{4}-\d{2}$/.test(row.value)) return
-  const [year, month] = row.value.split('-').map(Number)
-  const nextMonth = month === 12 ? `${year + 1}-01-01` : `${year}-${String(month + 1).padStart(2, '0')}-01`
-  const firstDay = `${row.value}-01`
-  const lastDay = addDays(nextMonth, -1)
-  const [from = firstDay, to = lastDay] = range.value || []
-  range.value = [from > firstDay ? from : firstDay, to < lastDay ? to : lastDay]
+  router.push({
+    path: '/quotes',
+    query: Object.fromEntries(Object.entries(next).filter(([, value]) => value)),
+  })
 }
 
 watch([filters, range, trendRange, isTrend], load)

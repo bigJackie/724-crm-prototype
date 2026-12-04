@@ -58,9 +58,9 @@ const isApprovalReviewer=role===QUOTE_REVIEWER_ROLE
 const goApprovals=()=>router.push({path:'/workbench',query:{tab:'approvals',scope:'pending'}})
 const approvalPending=row=>['REVIEW','ESCALATED'].includes(row.approval?.status)
 const approvalNote=row=>{const status=row.approval?.status;return status&&status!=='UNSUBMITTED'?quoteApprovalLabels[status]:''}
-const can=cap=>canCap(role,cap),enums=ref({quoteTypes:[],statuses:[]}),rows=ref([]),total=ref(0),stats=ref({}),loading=ref(false),errorMsg=ref(''),emptyReason=ref(''),createdRange=ref([]),listCard=ref(),tableHeight=ref(400)
+const can=cap=>canCap(role,cap),enums=ref({quoteTypes:[],statuses:[]}),rows=ref([]),total=ref(0),stats=ref({}),loading=ref(false),errorMsg=ref(''),emptyReason=ref(''),createdRange=ref(route.query.createdFrom&&route.query.createdTo?[String(route.query.createdFrom),String(route.query.createdTo)]:[]),listCard=ref(),tableHeight=ref(400)
 const salesOwners=ref([])
-const q=reactive({quoteNo:'',project:'',salesOwner:'',customer:'',status:'',approvalStatus:'',quoteType:'',pageNum:1,pageSize:10,customerCode:route.query.customerCode||'',opportunityId:route.query.opportunityId||''})
+const q=reactive({quoteNo:String(route.query.quoteNo||''),project:String(route.query.project||''),salesOwner:String(route.query.salesOwner||''),customer:String(route.query.customer||''),status:String(route.query.status||''),approvalStatus:String(route.query.approvalStatus||''),quoteType:String(route.query.quoteType||''),pageNum:1,pageSize:10,customerCode:route.query.customerCode||'',opportunityId:route.query.opportunityId||''})
 const history=reactive({visible:false,quoteNo:'',rows:[],page:1})
 const feedback=reactive({visible:false,quoteNo:'',result:'ACCEPTED',reason:'',error:''})
 const kpis=computed(()=>[{icon:'📄',tone:'blue',value:stats.value.currentTotal||0,label:'报价单总数',title:`按主单号统计，另有 ${Math.max(0,(stats.value.total||0)-(stats.value.currentTotal||0))} 个历史修订版本`},{icon:'📤',tone:'cyan',value:stats.value.issued||0,label:'已发出待反馈'},{icon:'✅',tone:'green',value:stats.value.accepted||0,label:'客户接受待转合同'},{icon:'💰',tone:'purple',value:fenToYuanText(stats.value.inFlightAmountFen||0),label:'在途含税合计（元）'}])

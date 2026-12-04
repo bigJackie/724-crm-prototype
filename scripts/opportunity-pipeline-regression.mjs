@@ -36,12 +36,12 @@ before=raw(id);check('超签约金额款票拒绝且不变',Mock.saveOpportunity
 r=Mock.saveOpportunityFinance(id,{rowVersion:o.rowVersion,received_amount:1.01,invoiced_amount:2});o=r.data.opp;check('回款与开票独立累计，未收未票准确',o.unreceivedAmount===Math.round((actual-1.01)*100)/100&&o.uninvoicedAmount===actual-2)
 r=Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,project_stage:'DELIVERY'});o=r.data.opp;check('签约后可继续交付80%',o.status==='WIN'&&o.successRate===80)
 const complete={project_stage:'ACCEPTED',completed_date:'2026-11-19',completion_evidence:'验收记录 QA-01'}
-before=raw(id);check('未收齐款不可完成，记录不变',Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,...complete}).code!==200&&raw(id)===before)
-o=Mock.saveOpportunityFinance(id,{rowVersion:o.rowVersion,received_amount:actual,invoiced_amount:2}).data.opp
-before=raw(id);check('收齐款也需要填写有效结束日期和项目结束依据',Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,...complete,completed_date:'2026-02-31'}).code!==200&&Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,...complete,completion_evidence:''}).code!==200&&raw(id)===before)
+before=raw(id);check('验收/出库须填写有效结束日期和项目结束依据',Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,...complete,completed_date:'2026-02-31'}).code!==200&&Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,...complete,completion_evidence:''}).code!==200&&raw(id)===before)
 as(1005);r=Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,...complete});o=r.data.opp
-check('符合条件后负责销售可完成，开票独立',o.successRate===100&&o.unreceivedAmount===0&&o.uninvoicedAmount===actual-2&&o.completion_evidence===complete.completion_evidence)
-as(1009);before=raw(id);check('完成后回款不能退回未结清',Mock.saveOpportunityFinance(id,{rowVersion:o.rowVersion,received_amount:0,invoiced_amount:2}).code!==200&&raw(id)===before)
+check('未收齐款也可先完成验收/出库（100%）并启动回款账龄计时',o.projectStage==='ACCEPTED'&&o.successRate===100&&o.agingDays!==null&&o.unreceivedAmount>0&&o.completion_evidence===complete.completion_evidence)
+as(1009);o=Mock.saveOpportunityFinance(id,{rowVersion:o.rowVersion,received_amount:actual,invoiced_amount:2}).data.opp
+check('回款结清自动推进至回款闭环，开票独立',o.projectStage==='PAYMENT_CLOSED'&&o.successRate===100&&o.agingDays===null&&o.unreceivedAmount===0&&o.uninvoicedAmount===actual-2)
+before=raw(id);check('回款闭环后回款不能退回未结清',Mock.saveOpportunityFinance(id,{rowVersion:o.rowVersion,received_amount:0,invoiced_amount:2}).code!==200&&raw(id)===before)
 const summary=Mock.reportPipeline({keyword:o.opp_no}).data;check('已签金额不按交付阶段折算',summary.total===1&&summary.openAmount===0&&summary.contractAmount===actual&&summary.receivedAmount===actual)
 check('阶段回退拒绝',Mock.saveOpportunityProjectStage(id,{rowVersion:o.rowVersion,project_stage:'QUOTE'}).code!==200)
 check('全部变更带操作者、前后快照',o.pipeline_logs.length===8&&o.pipeline_logs.every(l=>l.actorId&&l.at&&l.before&&l.after&&!l.after.pipeline_logs))
@@ -57,5 +57,18 @@ r=Mock.saveOpportunitySigning(bound.oppId,{rowVersion:bound.rowVersion,contract_
 check('统一签约同步写入报价操作日志及修订号',JSON.parse(mem.get(key)).QUOTE_OPERATION_LOGS.some(l=>l.action==='CONTRACT_QUOTE_FROM_OPPORTUNITY'&&l.quoteNo===q.quoteNo&&l.revisionNo===q.revisionNo))
 const persisted=raw(id);Mock.saveQuotePolicy({defaultCoef:100});check('reload/save后商机与日志仍在且旧编号不变',raw(id)===persisted&&Mock.getOpportunity(9201).data.opp.opp_no===old.opp_no)
 r=Mock.saveOpportunity({...base,opp_name:'丢单测试'});o=r.data.opp;r=Mock.saveOpportunityLoss(o.oppId,{rowVersion:o.rowVersion,lose_reason:'OTHER',close_remark:'客户取消'});check('丢单保留原阶段且留痕',r.code===200&&r.data.opp.projectStage==='VERIFY'&&r.data.opp.pipeline_logs.at(-1).action==='LOSE')
+as(1009)
+check('业务合伙人必填合伙人名称',Mock.saveOpportunity({...base,project_source:'业务合伙人',partner_name:''}).code!==200&&Mock.saveOpportunity({...base,project_source:'业务合伙人',partner_name:'华北渠道伙伴'}).code===200)
+let repairOpp=Mock.saveOpportunity({...base,opp_name:'维修PMC与交付失败验证',project_type:'维修',model:'H100',quantity:1}).data.opp
+r=Mock.saveOpportunityPmcNotice(repairOpp.oppId,{rowVersion:repairOpp.rowVersion});repairOpp=r.data.opp
+check('维修商机支持通知PMC留痕且发起报价推进30%',r.code===200&&Boolean(repairOpp.pmc_notified_at)&&Mock.saveOpportunityQuoteInitiation(repairOpp.oppId,{rowVersion:repairOpp.rowVersion}).data.opp.projectStage==='QUOTE')
+repairOpp=Mock.getOpportunity(repairOpp.oppId).data.opp
+const rq=Mock.saveQuote({opportunityId:repairOpp.oppId,quoteType:'REPAIR',customerName:base.customer_name,lines:[{lineType:'REPAIR_ITEM',modelCode:'H100',repairCode:'AXNV-H-SXMS-0001',quantity:1}]}).data
+Mock.issueQuote(rq.revisionRef);const acc=Mock.acceptQuote(rq.revisionRef)
+check('维修报价客户接受提示通知MES开修及SLA计时',acc.code===200&&acc.msg.includes('MES')&&Boolean(acc.data.mesRepairStartedAt))
+repairOpp=Mock.getOpportunity(repairOpp.oppId).data.opp
+repairOpp=Mock.saveOpportunitySigning(repairOpp.oppId,{rowVersion:repairOpp.rowVersion,quote_ref:rq.revisionRef,sign_date:'2026-11-19'}).data.opp
+repairOpp=Mock.saveOpportunityProjectStage(repairOpp.oppId,{rowVersion:repairOpp.rowVersion,project_stage:'DELIVERY'}).data.opp
+check('交付失败须填写原因且写入终态DELIVERY_FAILED',Mock.saveOpportunityProjectStage(repairOpp.oppId,{rowVersion:repairOpp.rowVersion,project_stage:'ACCEPTED',completed_date:'2026-11-20',repair_succeeded:'NO',delivery_failure_reason:''}).code!==200&&Mock.saveOpportunityProjectStage(repairOpp.oppId,{rowVersion:repairOpp.rowVersion,project_stage:'ACCEPTED',completed_date:'2026-11-20',repair_succeeded:'NO',delivery_failure_reason:'核心芯片物理击穿无法修复'}).data.opp.status==='DELIVERY_FAILED')
 const fixtures=JSON.parse(mem.get(key)),source=fixtures.leads.find(l=>l.leadId===9109);fixtures.leads.push({...source,leadId:999900,opportunity_id:null,status:'FOLLOWING',owner_user_id:1005,opportunity_flag:1,credit_code:source.credit_code||'91310000MA1TEST001X'});const f=fixtures.followLogs.find(f=>Number(f.subjectId)===9109);fixtures.followLogs.push({...f,log_id:999901,subjectId:999900,followResult:'有意向',deleted:0});mem.set(key,JSON.stringify(fixtures));Mock.saveQuotePolicy({defaultCoef:100});as(1005);r=Mock.convertToOpportunity(999900,{from_status:'FOLLOWING',opp_name:'线索转商机兼容',amount:100,expect_sign_date:'2026-12-10'});check('线索转换保留原守卫并创建待完善草稿',r.code===200&&r.data.isDraft&&r.data.leadId===999900&&!Mock.listQuoteOpportunities().rows.some(o=>o.oppId===r.data.oppId))
 console.log(`PASS ${count}/${count}`)

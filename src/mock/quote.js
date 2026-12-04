@@ -759,6 +759,8 @@ export function quoteEnums() {
           workDaysMax: r.work_days_max,
           scope: r.scope || 'ALL',
           modelCode: r.model_code || '',
+          temporary: r.temporary === true,
+          remark: r.remark || '',
           demoValue: r.demoValue === true,
         })),
       /* 含税口径：**行金额是含税价**（纸面「合计金额」），税额由 taxSplit 从含税价倒拆。
@@ -1453,24 +1455,24 @@ export function createQuoteRevision(quoteNo,{reason,rowVersion,sourceRevisionRef
   const source = sourceRevisionRef && q.revisionHistory?.find(item => quoteKey(sourceRevisionRef).no === q.quoteNo && quoteKey(sourceRevisionRef).revision === item.revisionNo)
   if (source && source.quoteType !== q.quoteType) return invalid('历史版本的报价类型与当前主单不同')
   if (sourceRevisionRef && (!source || !source.issuedAt)) return invalid('请选择本报价单已发出的历史修订')
-  if (source && (!source.appendixSnapshot || !source.companySnapshot)) return invalid('该历史版本缺少完整的发出快照，无法原样复用')
   if (source && !canCap(me.role, 'quote.price') && source.lines.some(line => lineCoefficient(line) !== defaultCoefficient())) return denyCap(me, 'quote.price', '复用历史折扣')
   if (!(q.status === 'DRAFT' && (source || q.restoredFromRevision)) && !['ISSUED','ACCEPTED','REJECTED','EXPIRED','VOID'].includes(q.status))return invalid('普通草稿直接编辑，已转合同的报价不可修订')
   if(Number(rowVersion)!==Number(q.rowVersion))return fail(new AppError('Q-2002','报价单已变化，请刷新后重试'))
   const text=String(reason||'').trim()
   if(text.length<2)return invalid('修订原因至少 2 个字')
-  if (basis && !source && !confirmRemovedModels) {
+  const seedLines = source ? source.lines : q.lines
+  if (basis && !confirmRemovedModels) {
     const models = new Set(basis.products.map(product => product.model))
-    if (q.lines.some(line => !models.has(line.modelCode) && (line.repairCode || line.levelCode || line.workOrderNo || line.remark))) {
+    if (seedLines.some(line => !models.has(line.modelCode) && (line.repairCode || line.levelCode || line.workOrderNo || line.remark))) {
       return {...invalid('新修订将移除商机已经删除的型号，请确认后继续'),confirmQuoteChange:true}
     }
   }
   let lines, totals, needsPricingRefresh=false
-  const inputs = basis ? syncQuoteQuantities(basis.products, q.lines, (modelCode, quantity) => ({
+  const inputs = basis ? syncQuoteQuantities(basis.products, seedLines, (modelCode, quantity) => ({
     modelCode, quantity, lineType:q.quoteType === 'REPAIR' ? 'REPAIR_ITEM' : 'MAINT_SERVICE', coefficient:defaultCoefficient(),
     ...(q.quoteType==='MAINT' && {serviceYears:defaultQuoteServiceYears(QUOTE_AGE_BANDS)}),
-  }), {dropRemoved:true}) : q.lines
-  if (!source) try {
+  }), {dropRemoved:true}) : seedLines
+  try {
     const tax = basis?.taxRateBp ?? q.taxRateBp
     const priced = inputs.map((line,index) => basis && !quoteLineReady(line,q.quoteType)
       ? {line:{...quoteLineInputs(line),lineNo:index+1,taxRateBp:tax}}
@@ -1496,22 +1498,17 @@ export function createQuoteRevision(quoteNo,{reason,rowVersion,sourceRevisionRef
   delete q.restoredFromRevision
   delete q.approval
   if (source) {
-    const snapshot = clone(source)
-    const fields = ['quoteType','customerCode','customerName','projectName','contactName','contactPhone','companyId','companySnapshot','appendixSnapshot','workOrderNo','workOrderSnapshot','taxRateBp','taxRatesBp','lines','remark','amountInclTaxFen','amountExclTaxFen','taxFen','standardAmountTotalFen','minCoefficientBp','minCoefficientLineNo','opportunityBasis']
-    for (const field of fields) {
-      delete q[field]
-      if (Object.hasOwn(snapshot, field)) q[field] = snapshot[field]
-    }
-    q.restoredFromRevision = sourceRevisionRef
-  } else {
-    const currentCompany = QUOTE_COMPANIES.list.find(item => item.id === q.companyId && item.enabled !== false)
-    q.companyId = currentCompany?.id || QUOTE_COMPANIES.defaultId
-    if (basis) {
-      const {products, ...fields} = basis
-      Object.assign(q,fields,{opportunityBasis:basis})
-      const customer=fields.customerCode && getMesCustomer(fields.customerCode).data
-      if (customer) Object.assign(q,{contactName:customer.contactName || '',contactPhone:customer.contactPhone || ''})
-    }
+    q.remark = source.remark || ''
+    if (source.contactName) q.contactName = source.contactName
+    if (source.contactPhone) q.contactPhone = source.contactPhone
+  }
+  const currentCompany = QUOTE_COMPANIES.list.find(item => item.id === q.companyId && item.enabled !== false)
+  q.companyId = currentCompany?.id || QUOTE_COMPANIES.defaultId
+  if (basis) {
+    const {products, ...fields} = basis
+    Object.assign(q,fields,{opportunityBasis:basis})
+    const customer=fields.customerCode && getMesCustomer(fields.customerCode).data
+    if (customer && !source) Object.assign(q,{contactName:customer.contactName || '',contactPhone:customer.contactPhone || ''})
   }
   q.validFrom = todayStr()
   q.validTo = addDays(q.validFrom, VALID_DAYS_BY_TYPE[q.quoteType])
@@ -1704,6 +1701,7 @@ function persistQuote(payload, issue = false) {
   if (basis) {
     const allowedModels = new Set(basis.products.map(item => item.model))
     const usedWorkOrders = new Set()
+    const usedSerials = new Set()
     const normalized = []
     for (const [index, raw] of rawLines.entries()) {
       const modelCode = String(raw?.modelCode || '').trim().toUpperCase()
@@ -1725,6 +1723,8 @@ function persistQuote(payload, issue = false) {
           const customerMatches = sameWorkOrderCustomer(order,customerCode,customerName)
           if (quantity !== 1 || modelCode !== order.modelCode || !customerMatches) return badLine('工单须与当前客户和型号一致，数量为 1')
           if (usedWorkOrders.has(line.workOrderNo)) return badLine('同一工单只能关联一条明细')
+          const serialKey = String(order.serialNo || '').trim().toUpperCase()
+          if (serialKey && usedSerials.has(serialKey)) return badLine(`序列号 ${order.serialNo} 已关联，同一 SN 不能重复`)
           if (!order.repairCode) return badLine('该工单没有有效的单一报价代码，请先补工单或维修代码配置')
           try {
             resolveRepairCodeRow(quotePriceDb(),{repairCode:order.repairCode,modelCode,asof:priceNow()})
@@ -1733,6 +1733,7 @@ function persistQuote(payload, issue = false) {
             return badLine('工单的报价代码未生效或已停用，请先补工单或维修代码配置')
           }
           usedWorkOrders.add(line.workOrderNo)
+          if (serialKey) usedSerials.add(serialKey)
           Object.assign(line,{repairCode:order.repairCode,serialNo:order.serialNo || '',workOrderSnapshot:order})
         } else {
           line.repairMode='CODE'
@@ -1745,6 +1746,14 @@ function persistQuote(payload, issue = false) {
       modelCode,quantity,lineType:quoteType === 'REPAIR' ? 'REPAIR_ITEM' : 'MAINT_SERVICE',taxRateBp,coefficient:defaultCoefficient(),
       ...(quoteType==='MAINT' && {serviceYears:defaultQuoteServiceYears(QUOTE_AGE_BANDS)}),
     }))
+  } else if (quoteType === 'REPAIR') {
+    const seenSerials = new Set()
+    for (const [index, raw] of rawLines.entries()) {
+      const sn = String(raw?.serialNo || '').trim().toUpperCase()
+      if (!sn) continue
+      if (seenSerials.has(sn)) return { ...invalid(`序列号 ${raw.serialNo} 重复，同一 SN 不能重复`), lineNo: index + 1 }
+      seenSerials.add(sn)
+    }
   }
 
   /* 改折扣的权限闸门放在取价之前：没有 quote.price 的角色只要有一行系数 ≠ 100 就整单拒。
@@ -1932,6 +1941,7 @@ function collectQuoteIssueProblems(input, { basis, me, reprice = false } = {}) {
   }
   const asof = priceNow()
   const orderRows = new Map()
+  const serialRows = new Map()
   let amount = 0
   lines.forEach((line,index) => {
     const no = index + 1
@@ -1967,6 +1977,10 @@ function collectQuoteIssueProblems(input, { basis, me, reprice = false } = {}) {
           if (order.modelCode!==line.modelCode) rowIssue('workOrderNo','所选工单与本行型号不一致')
           if (quantity!==1) rowIssue('quantity','按工单报价时数量须为 1 台')
           const serialNo = String(order.serialNo || '').trim()
+          if (serialNo) {
+            const snKey = serialNo.toUpperCase()
+            serialRows.set(snKey, [...(serialRows.get(snKey) || []), no])
+          }
           if ((!reprice || line.serialNo != null) && String(line.serialNo || '').trim()!==serialNo) rowIssue('serialNo','工单序列号（SN）不一致，请重新选择工单')
           if (!order.repairCode) rowIssue('repairCode','该工单缺少报价代码，请重新选择工单')
           else {
@@ -1975,7 +1989,14 @@ function collectQuoteIssueProblems(input, { basis, me, reprice = false } = {}) {
             pricingLine = {...line,repairCode,serialNo}
           }
         }
-      } else if (!repairCode) rowIssue('repairCode','请选择维修报价代码')
+      } else {
+        const manualSn = String(line.serialNo || '').trim()
+        if (manualSn) {
+          const snKey = manualSn.toUpperCase()
+          serialRows.set(snKey, [...(serialRows.get(snKey) || []), no])
+        }
+        if (!repairCode) rowIssue('repairCode','请选择维修报价代码')
+      }
       if (repairCode && line.modelCode && !input.restoredFromRevision) {
         try { resolveRepairCodeRow(quotePriceDb(),{repairCode,modelCode:line.modelCode,asof}) }
         catch (error) {
@@ -2006,6 +2027,10 @@ function collectQuoteIssueProblems(input, { basis, me, reprice = false } = {}) {
   for (const [orderNo, entries] of orderRows) {
     if (entries.length<2) continue
     entries.forEach(no=>add('workOrderNo',`工单 ${orderNo} 重复关联，同一工单只能使用一次`,no))
+  }
+  for (const [sn, entries] of serialRows) {
+    if (entries.length<2) continue
+    entries.forEach(no=>add('serialNo',`序列号 ${sn} 重复关联，同一 SN 不能重复`,no))
   }
   if (!problems.length && !(Number(reprice ? amount : input.amountInclTaxFen)>0)) add('amount','含税合计须大于 0 元')
   return problems
@@ -2146,7 +2171,16 @@ function moveQuote(quoteNo, opts) {
 
 /** 客户接受：ISSUED → ACCEPTED */
 export function acceptQuote(quoteNo) {
-  return moveQuote(quoteNo, { to: 'ACCEPTED', cap: 'quote.accept', label: '客户接受' })
+  const res = moveQuote(quoteNo, { to: 'ACCEPTED', cap: 'quote.accept', label: '客户接受' })
+  if (res.code === 200) {
+    const q = findQuote(quoteNo)
+    if (q?.quoteType === 'REPAIR') {
+      q.mesRepairStartedAt = q.acceptedAt
+      res.msg = `${res.msg}（已通知 MES 开始维修并启动 SLA 时效计时）`
+      res.data.mesRepairStartedAt = q.mesRepairStartedAt
+    }
+  }
+  return res
 }
 
 /** 客户拒绝：ISSUED → REJECTED，必填原因（丢单分析要用，Q-2005 就是为它定义的） */
@@ -2568,6 +2602,7 @@ function nextRepairCode(scope, model) {
   const prefix = scope === 'MODEL' ? `AXNV-${model.series_family}-${modelPartOf(model)}-` : 'AXNV-ALL-'
   const oldPrefix = scope === 'MODEL' ? `AXNV-${model.series_family}-${model.model_code}-` : prefix
   const max = QUOTE_REPAIR_CODES.reduce((value, row) => {
+    if (row.temporary) return value
     const code = String(row.repair_code || '')
     const suffix = code.startsWith(prefix) ? code.slice(prefix.length) : code.startsWith(oldPrefix) ? code.slice(oldPrefix.length) : ''
     return /^\d{3,4}$/.test(suffix) ? Math.max(value, Number(suffix)) : value
@@ -2596,6 +2631,7 @@ export function saveRepairCode(p) {
   const prior = QUOTE_REPAIR_CODES.filter(row => row.repair_code === suppliedCode).slice().sort(byEffectiveDesc)
   const isNew = d.createNew === true || !prior.length
   const latest = isNew ? null : prior[0]
+  if (latest?.temporary) return invalid('临时代码不支持追加版本，请删除后重新新增')
   if (latest?.status === 'DELETED') return invalid('该维修代码已删除，不能追加版本')
   if (!isNew && prior.some(row => row.status === 'ENABLED')) return invalid('启用中的维修报价代码不可修改，请先停用')
   const scope = String(d.scope || latest?.scope || 'ALL') === 'MODEL' ? 'MODEL' : 'ALL'
@@ -2652,11 +2688,67 @@ export function saveRepairCode(p) {
   return { code: 200, msg: `${isNew ? '已新增维修报价代码' : '已追加维修报价版本'}：${repairCode}`, data: clone(row) }
 }
 
+/** 临时代码：MES 侧已配置的罕见特例，只在 CRM 反映；不进入常规编号序列，不保存版本历史。 */
+export function saveTemporaryRepairCode(p) {
+  const d = clone(p || {})
+  const me = operatorNow()
+  if (!canCap(me.role, 'quote.config')) return denyCap(me, 'quote.config', '维护临时代码')
+  const bad = (field, message) => ({ ...invalid(message), field })
+  const repairCode = String(pick(d, 'repairCode', 'repair_code') || '').trim().toUpperCase()
+  if (repairCode.length < 2) return bad('repairCode', '请输入临时代码')
+  if (repairCode.length > 40) return bad('repairCode', '临时代码不能超过 40 个字符')
+  if (QUOTE_REPAIR_CODES.some(row => row.status !== 'DELETED' && String(row.repair_code).toUpperCase() === repairCode)) {
+    return bad('repairCode', '该代码已存在；临时代码不保存历史版本')
+  }
+  const remark = String(d.remark || '').trim()
+  if (remark.length < 2) return bad('remark', '请填写备注，至少 2 个字')
+  if (remark.length > 200) return bad('remark', '备注不能超过 200 个字')
+  const faultCatalog = QUOTE_POLICY.repair_faults || []
+  const selected = Array.isArray(d.faultIds) ? [...new Set(d.faultIds)] : []
+  if (!selected.length) return bad('faultIds', '请至少选择一个故障现象')
+  const faults = selected.map(id => faultCatalog.find(fault => fault.id === id && fault.status === 'ENABLED'))
+  if (faults.some(fault => !fault)) return bad('faultIds', '请选择启用的故障现象')
+  const stdPriceFen = Number(pick(d, 'stdPriceFen', 'std_price_fen'))
+  if (!Number.isSafeInteger(stdPriceFen) || stdPriceFen <= 0) return bad('priceYuan', '标准报价必须大于 0 且精确到分')
+  const daysMin = d.workDaysMin, daysMax = d.workDaysMax
+  if (daysMin == null || daysMin === '' || daysMax == null || daysMax === '' || !Number.isInteger(Number(daysMin))
+    || !Number.isInteger(Number(daysMax)) || Number(daysMin) < 1 || Number(daysMax) > 365 || Number(daysMax) < Number(daysMin)) {
+    return bad('workDays', '维修时限必填：请输入 1–365 天的整数，结束天数不得小于开始天数')
+  }
+  if (d.unitCostFen === undefined || d.unitCostFen === null) return bad('costYuan', '请输入未税单位成本')
+  const cost = validateRepairUnitCost(repairCode, d.unitCostFen, null)
+  if (cost.error) return { ...cost.error, field: 'costYuan' }
+  const row = {
+    id: QUOTE_REPAIR_CODES.reduce((value, r) => Math.max(value, Number(r.id) || 0), 0) + 1,
+    repair_code: repairCode,
+    series_code: 'ALL',
+    subsystem_code: '',
+    scope: 'ALL',
+    model_code: '',
+    fault_catalog_ids: selected,
+    fault_catalog_id: selected[0],
+    fault_symptom: faults.map(fault => fault.name).join('、'),
+    work_days_min: Number(daysMin),
+    work_days_max: Number(daysMax),
+    std_price_fen: stdPriceFen,
+    effective_at: priceNow(),
+    status: 'ENABLED',
+    temporary: true,
+    remark,
+    created_by: me.name,
+    created_at: priceNow(),
+  }
+  storeRepairUnitCost(me, repairCode, d.unitCostFen, cost.previous)
+  QUOTE_REPAIR_CODES.push(row)
+  return { code: 200, msg: `已新增临时代码：${repairCode}`, data: clone(row) }
+}
+
 export function saveRepairCodeCopy({ sourceId, targetModelCode, workDaysMin, workDaysMax, effectiveAt, unitCostFen } = {}) {
   const me = operatorNow()
   if (!canCap(me.role, 'quote.config')) return denyCap(me, 'quote.config', '复制维修报价代码')
   const source = QUOTE_REPAIR_CODES.find(row => Number(row.id) === Number(sourceId) && row.status !== 'DELETED')
   if (!source) return invalid('源维修报价版本不存在或已删除')
+  if (source.temporary) return invalid('临时代码不能复制到型号')
   const targetCode = String(targetModelCode || '').trim().toUpperCase()
   if (source.scope === 'MODEL' && source.model_code === targetCode) return { ...invalid('不能复制到源代码适用的型号'), field: 'modelCode' }
   return saveRepairCode({ createNew: true, scope: 'MODEL', modelCode: targetCode,

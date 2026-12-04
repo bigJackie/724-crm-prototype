@@ -158,7 +158,7 @@
         <div class="biz-kpi"><span>我的报价</span><b>{{ bizStats.currentTotal || 0 }}</b></div>
         <div class="biz-kpi"><span>待审批</span><b>{{ bizApproval.pending }}</b></div>
         <div class="biz-kpi"><span>已退回</span><b>{{ bizApproval.returned }}</b></div>
-        <div class="biz-kpi"><span>在途含税</span><b>{{ fenToYuanText(bizStats.inFlightAmountFen || 0) }}</b></div>
+        <div class="biz-kpi biz-kpi--link" @click="go('/opportunity',{project_stage:'ACCEPTED',status:'WIN'})"><span>待回款闭环</span><b>{{ bizAgingCount }}</b></div>
       </div>
       <el-card shadow="never">
         <template #header>
@@ -228,6 +228,7 @@ const overdueCount = ref(0)
 const bizQuotes = ref([])
 const bizStats = ref({})
 const bizApproval = ref({ pending: 0, returned: 0 })
+const bizAgingCount = ref(0)
 const pendingRows = ref([])
 const quoteStatuses = ref([])
 const todos = computed(()=>[
@@ -273,6 +274,7 @@ function loadBizQuotes() {
   const result = Mock.listQuotes({ pageSize: 5 })
   bizQuotes.value = result.rows || []
   bizStats.value = result.stats || {}
+  bizAgingCount.value = Mock.reportPipeline({}).data?.pendingPaymentClosure || 0
   const approvals = Mock.listQuoteApprovals({ scope: 'submitted' }).rows || []
   bizApproval.value = {
     pending: approvals.filter(row => ['REVIEW', 'ESCALATED'].includes(row.approvalStatus)).length,
@@ -309,6 +311,7 @@ onMounted(() => {
 <style scoped>
 .biz-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:20px}
 .biz-kpi{padding:16px 18px;background:var(--c-card);border-radius:var(--c-radius);box-shadow:var(--c-shadow-xs)}
+.biz-kpi--link{cursor:pointer}
 .biz-kpi span{display:block;font-size:12px;color:var(--c-muted)}
 .biz-kpi b{display:block;margin-top:6px;font-size:24px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .table-sub{font-size:12px;color:var(--c-muted);margin-top:5px}

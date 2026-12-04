@@ -53,18 +53,17 @@ check('历史打印日志记录修订号，读版本链经过落盘重载仍存�
  assert.equal(Mock.saveQuotePolicy({defaultCoef:100}).code,200);assert.deepEqual(Mock.listQuoteVersions(no).rows.map(q=>q.revisionNo),[3,2,1])
  assert.ok(Mock.quoteOperationLogs().some(row=>row.action==='CREATE_QUOTE_REVISION'&&row.revisionNo===2))
 })
-check('同商机不能独立复制；历史快照生成下一版，重新发出并接受',()=>{
+check('同商机不能独立复制；从历史版本生成可编辑新修订并按当前配置重算',()=>{
  const q=Mock.getQuote(no).data,before=stored()
  const duplicate=Mock.saveQuote({opportunityId:9204,quoteType:q.quoteType,customerName:q.customerName,projectName:q.projectName,lines:q.lines})
  assert.notEqual(duplicate.code,200);assert.equal(duplicate.existingQuoteRef,q.revisionRef);assert.equal(stored(),before)
- const r=Mock.createQuoteRevision(q.revisionRef,{sourceRevisionRef:issued.revisionRef,reason:'客户回选首版',rowVersion:q.rowVersion});assert.equal(r.code,200,r.msg)
- const restored=r.data;assert.equal(restored.revisionNo,4);assert.equal(restored.status,'DRAFT');assert.equal(restored.acceptedAt,undefined)
- const fields=['amountInclTaxFen','lines','appendixSnapshot','companySnapshot','remark']
- for(const field of fields)assert.deepEqual(restored[field],issued[field],field)
+ const r=Mock.createQuoteRevision(q.revisionRef,{sourceRevisionRef:issued.revisionRef,reason:'基于首版调整重报',rowVersion:q.rowVersion});assert.equal(r.code,200,r.msg)
+ const restored=r.data;assert.equal(restored.revisionNo,4);assert.equal(restored.status,'DRAFT');assert.equal(restored.acceptedAt,undefined);assert.equal(restored.restoredFromRevision,undefined)
+ assert.equal(restored.amountInclTaxFen,issued.amountInclTaxFen*2)
+ const edited=Mock.saveQuote({opportunityId:9204,...restored,quoteNo:restored.revisionRef,remark:'历史版带入后编辑'})
+ assert.equal(edited.code,200,edited.msg);assert.equal(edited.data.remark,'历史版带入后编辑')
  assert.notEqual(Mock.acceptQuote(restored.revisionRef).code,200)
  assert.equal(Mock.issueQuote(restored.revisionRef).code,200)
- const final=Mock.getQuote(restored.revisionRef).data
- for(const field of fields)assert.deepEqual(final[field],issued[field],field)
  assert.equal(Mock.acceptQuote(restored.revisionRef).code,200)
  assert.equal(Mock.getQuote(issued.revisionRef).data.status,'ISSUED')
 })
@@ -72,14 +71,14 @@ check('越界读取历史和各状态动作全部拒绝且数据逐字不变',()
  setCurrentUserId(1005);const before=stored();assert.equal(Mock.getQuote(issued.revisionRef).code,403);assert.equal(Mock.listQuoteVersions(no).code,403)
  for(const action of [()=>Mock.createQuoteRevision(no,{reason:'越界修订',rowVersion:1}),()=>Mock.acceptQuote(no),()=>Mock.rejectQuote(no,{reason:'越界拒绝'}),()=>Mock.contractQuote(no),()=>Mock.voidQuote(no,{reason:'越界作废'})]){assert.equal(action().code,403);assert.equal(stored(),before)}
 })
-check('按复用后的当前版本签约，锁定新修订与历史金额',()=>{
+check('按重算编辑后的当前版本签约，锁定新修订与历史金额',()=>{
  setCurrentUserId(1009)
  const opp=Mock.getOpportunity(9204).data.opp
  const latest=Mock.getQuote(no).data
  const r=Mock.saveOpportunitySigning(9204,{rowVersion:opp.rowVersion,quote_ref:latest.revisionRef,sign_date:'2026-11-19'})
  assert.equal(r.code,200,r.msg)
  assert.equal(r.data.opp.signed_quote_ref,`${no}~v4`)
- assert.equal(r.data.opp.actualAmount,issued.amountInclTaxFen/100)
+ assert.equal(r.data.opp.actualAmount,latest.amountInclTaxFen/100)
  assert.equal(Mock.getQuote(latest.revisionRef).data.status,'CONTRACTED')
  assert.equal(Mock.getQuote(issued.revisionRef).data.status,'ISSUED')
 })

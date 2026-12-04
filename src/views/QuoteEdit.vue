@@ -89,11 +89,11 @@
             </template>
             <template v-else>
               <td>
-                <el-select v-if="managed && !ro" :model-value="row.workOrderNo" :title="row.workOrderNo" size="small" filterable clearable placeholder="选择工单" aria-label="服务工单"
-                  :disabled="!row.modelCode || !quantityLimit(row)" :class="{'invalid-input':hasIssue(row,'workOrderNo')}" :aria-invalid="hasIssue(row,'workOrderNo')"
+                <el-select v-if="managed && !ro" :model-value="row.workOrderNo" :title="row.workOrderNo" size="small" filterable clearable :placeholder="!row.workOrderNo && row.repairCode ? '清空代码后可选工单' : '选择工单'" aria-label="服务工单"
+                  :disabled="!row.modelCode || !quantityLimit(row) || (!row.workOrderNo && !!row.repairCode)" :class="{'invalid-input':hasIssue(row,'workOrderNo')}" :aria-invalid="hasIssue(row,'workOrderNo')"
                   no-data-text="没有匹配当前客户和型号的工单" popper-class="quote-work-order-dropdown" @change="selectLineOrder(row,$event)">
                   <el-option v-for="order in ordersFor(row)" :key="order.workOrderNo" :label="order.workOrderNo" :value="order.workOrderNo"
-                    :disabled="form.lines.some(other=>other.uid!==row.uid && other.workOrderNo===order.workOrderNo)">
+                    :disabled="form.lines.some(other=>other.uid!==row.uid && (other.workOrderNo===order.workOrderNo || (order.serialNo && String(other.serialNo||'').trim().toUpperCase()===String(order.serialNo).trim().toUpperCase())))">
                     <div class="work-order-option"><span>{{ order.workOrderNo }}</span><small v-if="order.serialNo">{{ order.serialNo }}</small></div>
                   </el-option>
                 </el-select>
@@ -418,7 +418,7 @@ function changeLevel(row){
   rememberEditedRow(row)
 }
 function changeModel(row){if(row.repairCode&&!repairCodesFor(row).some(code=>code.repairCode===row.repairCode)){row.repairCode='';ElMessage.warning('原维修代码不适用新型号，请重新选择')}}
-function repairTree(row){return [{value:'MODEL',label:'本型号',children:repairCodesFor(row).filter(c=>c.scope==='MODEL').map(c=>({value:c.repairCode,label:c.repairCode+' · '+c.faultSymptom}))},{value:'ALL',label:'全型号通用',children:repairCodesFor(row).filter(c=>c.scope!=='MODEL').map(c=>({value:c.repairCode,label:c.repairCode+' · '+c.faultSymptom}))}].filter(group=>group.children.length)}
+function repairTree(row){return [{value:'MODEL',label:'本型号',children:repairCodesFor(row).filter(c=>c.scope==='MODEL').map(c=>({value:c.repairCode,label:c.repairCode+' · '+c.faultSymptom+(c.temporary?'（临时）':'')}))},{value:'ALL',label:'全型号通用',children:repairCodesFor(row).filter(c=>c.scope!=='MODEL').map(c=>({value:c.repairCode,label:c.repairCode+' · '+c.faultSymptom+(c.temporary?'（临时）':'')}))}].filter(group=>group.children.length)}
 function repairPath(row){const code=repairCodesFor(row).find(c=>c.repairCode===row.repairCode);return code?[code.scope==='MODEL'?'MODEL':'ALL',code.repairCode]:[]}
 function setRepairPath(row,path){
   if (ro.value || row.workOrderNo) return
@@ -513,9 +513,11 @@ function openBatchWorkOrders() {
     if (!rows.length || orders.length>=result.total) break
   }
   const used = new Set(form.lines.map(row=>row.workOrderNo).filter(Boolean))
+  const usedSerials = new Set(form.lines.map(row=>String(row.serialNo||'').trim().toUpperCase()).filter(Boolean))
   batchWorkOrders.value = orders.filter(order=>
     (form.customerCode ? order.customerCode===form.customerCode : order.customerName===form.customerName)
     && batchWorkOrderCapacity.value.has(order.modelCode) && !used.has(order.workOrderNo)
+    && !(order.serialNo && usedSerials.has(String(order.serialNo).trim().toUpperCase()))
     && repairCodesFor(order).some(code=>code.repairCode===order.repairCode))
 }
 function applyBatchWorkOrders(orders) {
@@ -1162,7 +1164,7 @@ async function doSubmitApproval() {
     const result = Mock.submitQuoteApproval(quote.revisionRef, { rowVersion: quote.rowVersion })
     afterApproval(result.code === 200 ? result.data : quote)
     if (result.code !== 200) {
-      if (result.issues?.length) return showIssueErrors(result.issues)
+      if (result.issues?.length) return showIssueErrors(result.issues, '无法提交审批')
       return showQuoteMutationError(result)
     }
     ElMessage.success('已提交审批')
@@ -1201,14 +1203,14 @@ async function doIssue() {
   loadQuote(ref)
 }
 
-function showIssueErrors(problems) {
+function showIssueErrors(problems, title = '报价未发出') {
   for (const problem of problems) {
     const row = form.lines[problem.lineNo - 1]
     if (!row) continue
     issueRows.set(row.uid,[...(issueRows.get(row.uid) || []),problem])
     if (problem.field==='discountReason') row.expanded=true
   }
-  return showQuoteIssueProblems(problems)
+  return showQuoteIssueProblems(problems, title)
 }
 
 function doDelete() {

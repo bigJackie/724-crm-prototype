@@ -27,6 +27,7 @@
 <script setup>
 import {computed,onMounted,reactive,ref,watch} from 'vue'
 import Mock from '@/mock'
+import {canModule} from '@/permissions'
 import {useRouter} from 'vue-router'
 import OpportunityCharts from './components/OpportunityCharts.vue'
 import OpportunityMoney from './components/OpportunityMoney.vue'
@@ -39,9 +40,10 @@ const router=useRouter(),range=ref([]),trendRange=ref([]),q=reactive({owner_user
 const dimensions=[{value:'byProjectStage',label:'项目阶段'},{value:'byOwner',label:'销售'},{value:'byMonth',label:'预计签约月份'},{value:'byCompany',label:'服务主体'},{value:'byType',label:'项目类别'},{value:'byCustomerCategory',label:'客户类别'},{value:'trend',label:'月度趋势'}],groups=computed(()=>data.value[dimension.value]||[])
 const isTrend = computed(() => dimension.value==='trend')
 const isForecast = computed(() => dimension.value==='byMonth')
-const cards=computed(()=>[{label:'正式商机',value:data.value.total||0},{label:'已签约',value:data.value.win||0},{label:'丢单',value:data.value.lose||0},{label:'成单率',value:(data.value.winRate||0)+'%',title:'已签约数 ÷（已签约数 + 丢单数）'},{label:'未签预计金额（含税）',value:data.value.openAmount||0,money:true},{label:'实际签约金额（含税）',value:data.value.contractAmount||0,money:true},{label:'累计已回款',value:data.value.receivedAmount??null,money:true},{label:'累计已开票',value:data.value.invoicedAmount??null,money:true},{label:'未回款（已登记）',value:data.value.unreceivedAmount??null,money:true},{label:'未开票（已登记）',value:data.value.uninvoicedAmount??null,money:true}])
+const cards=computed(()=>[{label:'正式商机',value:data.value.total||0},{label:'已签约',value:data.value.win||0},{label:'丢单',value:data.value.lose||0},{label:'成单率',value:(data.value.winRate||0)+'%',title:'已签约数 ÷（已签约数 + 丢单数）'},{label:'待回款闭环',value:data.value.pendingPaymentClosure||0,title:'已验收/出库但未结清回款的签约项目数'},{label:'未签预计金额（含税）',value:data.value.openAmount||0,money:true},{label:'实际签约金额（含税）',value:data.value.contractAmount||0,money:true},{label:'累计已回款',value:data.value.receivedAmount??null,money:true},{label:'累计已开票',value:data.value.invoicedAmount??null,money:true},{label:'未回款（已登记）',value:data.value.unreceivedAmount??null,money:true}])
 const chartRows=computed(()=>groups.value.map(row=>({...row,label:label(row)})))
-function openGroup(row){const field={byProjectStage:'project_stage',byOwner:'owner_user_id',byMonth:'expected_month',byCompany:'service_company_id',byType:'project_type',byCustomerCategory:'customer_category'}[dimension.value];if(field&&row.value!=='-')openList({[field]:row.value,...(isForecast.value ? {status:'OPEN'} : {})})}
+const canOpenOpportunity=canModule(Mock.crmMe().data?.role,'opportunity')
+function openGroup(row){if(!canOpenOpportunity)return;const field={byProjectStage:'project_stage',byOwner:'owner_user_id',byMonth:'expected_month',byCompany:'service_company_id',byType:'project_type',byCustomerCategory:'customer_category'}[dimension.value];if(field&&row.value!=='-')openList({[field]:row.value,...(isForecast.value ? {status:'OPEN'} : {})})}
 function openList(filter){router.push({path:'/opportunity',query:{tab:'list',...Object.fromEntries(Object.entries({...q,startDate:range.value?.[0],endDate:range.value?.[1]}).filter(([,value])=>value)),...filter}})}
 function label(row){if(dimension.value==='byOwner')return enums.value.staff?.find(p=>Number(p.userId)===Number(row.value))?.name||'—';if(dimension.value==='byCustomerCategory')return enums.value.customerCategories?.find(c=>c.value===row.value)?.label||'—';return row.label==='-'?'—':row.label}
 function load() {
